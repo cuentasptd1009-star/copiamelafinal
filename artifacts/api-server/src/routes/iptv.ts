@@ -28,6 +28,15 @@ const userFields = {
   importedCount: sql<number>`jsonb_array_length(${iptvUsersTable.importedChannels})`,
 };
 
+function fileAccount(username: string) {
+  return fileUsernamePattern.test(username) || shortFileUsernamePattern.test(username);
+}
+
+function accessUrl(id: number, username: string, playlistKey: string) {
+  if (fileAccount(username)) return `${publicBase}/m/${id.toString(36)}-${playlistKey.slice(5, 21)}.m3u`;
+  return `${publicBase}/api/iptv/list.m3u8?key=${playlistKey}`;
+}
+
 function active(account: { enabled: boolean; expiresAt: Date | null } | undefined) {
   return !!account?.enabled && (!account.expiresAt || account.expiresAt.getTime() > Date.now());
 }
@@ -162,7 +171,7 @@ async function createUser(req: Request, res: Response, mode: "catalog" | "merge"
     .onConflictDoNothing({ target: iptvUsersTable.username }).returning(userFields);
   if (!created) { res.status(409).json({ error: "Ese usuario IPTV ya existe." }); return; }
   protectResponse(res);
-  res.status(201).json({ ...created, accessUrl: `${publicBase}/api/iptv/list.m3u8?key=${playlistKey}`, ...(fromFile ? { password, serverUrl: publicBase } : {}) });
+  res.status(201).json({ ...created, accessUrl: accessUrl(created.id, created.username, playlistKey), ...(fromFile ? { password, serverUrl: publicBase } : {}) });
 }
 router.post("/iptv/admin/users", requireAdminAuth, onlyAdmin, (req, res) => createUser(req, res, "catalog"));
 router.post("/iptv/admin/merge", requireAdminAuth, onlyAdmin, (req, res) => createUser(req, res, "merge"));
@@ -195,7 +204,7 @@ router.get("/iptv/admin/users/:id/access", requireAdminAuth, onlyAdmin, async (r
   const [user] = await db.select().from(iptvUsersTable).where(eq(iptvUsersTable.id, id));
   if (!user || !active(user)) { res.status(404).json({ error: "La cuenta IPTV no está activa." }); return; }
   protectResponse(res);
-  res.json({ url: `${publicBase}/api/iptv/list.m3u8?key=${user.playlistKey}` });
+  res.json({ url: accessUrl(user.id, user.username, user.playlistKey) });
 });
 
 router.get("/iptv/admin/users/:id/list.m3u8", requireAdminAuth, onlyAdmin, async (req, res) => {
@@ -203,6 +212,19 @@ router.get("/iptv/admin/users/:id/list.m3u8", requireAdminAuth, onlyAdmin, async
   if (!Number.isInteger(id) || id < 1 || id > 2147483647) { res.sendStatus(400); return; }
   const [user] = await db.select().from(iptvUsersTable).where(eq(iptvUsersTable.id, id));
   if (!user || !active(user)) { res.status(404).json({ error: "La cuenta IPTV no está activa." }); return; }
+  await sendPlaylist(res, user);
+});
+
+router.get("/iptv/m/:code.m3u", async (req, res) => {
+  protectResponse(res);
+  const match = /^([a-z0-9]{1,6})-([A-Za-z0-9_-]{16})$/.exec(req.params.code);
+  const id = match ? parseInt(match[1], 36) : 0;
+  if (!match || id < 1 || id > 2147483647) { res.sendStatus(401); return; }
+  const [user] = await db.select().from(iptvUsersTable).where(eq(iptvUsersTable.id, id));
+  if (!user || !active(user) || !fileAccount(user.username) || !keyPattern.test(user.playlistKey) ||
+    !timingSafeEqual(Buffer.from(match[2]), Buffer.from(user.playlistKey.slice(5, 21)))) {
+    res.sendStatus(401); return;
+  }
   await sendPlaylist(res, user);
 });
 
@@ -247,7 +269,7 @@ const catalogActions = new Map([
 ]);
 
 function accountProvider(user: Pick<Account, "provider" | "importedChannels" | "username">) {
-  return user.provider ?? ((fileUsernamePattern.test(user.username) || shortFileUsernamePattern.test(user.username)) ? null : providerFromChannel(user.importedChannels.at(-1)));
+  return user.provider ?? (fileAccount(user.username) ? null : providerFromChannel(user.importedChannels.at(-1)));
 }
 
 router.get("/iptv/player_api.php", async (req, res) => {
