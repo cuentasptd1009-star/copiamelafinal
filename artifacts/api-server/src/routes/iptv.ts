@@ -2,13 +2,15 @@ import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "nod
 import { isIP } from "node:net";
 import { Router, type Request, type Response } from "express";
 import { asc, eq, inArray, sql } from "drizzle-orm";
-import { channelsTable, db, iptvUsersTable, type IptvImportedChannel, type IptvProvider } from "@workspace/db";
+import { channelsTable, db, iptvUsersTable, iptvSharedPlaylistTable, type IptvImportedChannel, type IptvSharedEntry, type IptvProvider } from "@workspace/db";
 import { requireAdminAuth } from "../lib/auth.js";
 
 import { decryptResource, encryptResource, importChannels, parsePlaylist, providerCatalog, providerFromChannel, providerMedia, relayImported } from "../lib/iptv-import.js";
 
 const router = Router();
 const importedId = 1_000_000_000;
+const firstSharedIndex = 20_000;
+const maxImportedIndex = 2_147_483_647 - importedId;
 type Account = typeof iptvUsersTable.$inferSelect;
 function derivePassword(password: string, salt: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -24,7 +26,7 @@ const keyPattern = /^iptv_[A-Za-z0-9_-]{43}$/;
 const hlsUrl = /\.m3u8(?:[?#]|$)|\/hls\//i;
 const userFields = {
   id: iptvUsersTable.id, username: iptvUsersTable.username, channelIds: iptvUsersTable.channelIds,
-  enabled: iptvUsersTable.enabled, expiresAt: iptvUsersTable.expiresAt,
+  enabled: iptvUsersTable.enabled, expiresAt: iptvUsersTable.expiresAt, sharedM3u: iptvUsersTable.sharedM3u,
   importedCount: sql<number>`jsonb_array_length(${iptvUsersTable.importedChannels})`,
 };
 
@@ -100,8 +102,76 @@ function importedUrl(user: Pick<Account, "playlistKey" | "passwordHash">, index:
 }
 
 function importedLogo(user: Account, index: number, channel: IptvImportedChannel) {
-  return /^https?:\/\//i.test(channel.logo) ? importedUrl(user, index) + "&logo=1" : "";
+  return /^https?:\/\//i.test(channel.logo) ? importedUrl(user, index) + "&logo=1&v=" + createHash("sha256").update(channel.logo).digest("hex").slice(0, 12) : "";
 }
+
+const sharedMeta = {
+  filename: iptvSharedPlaylistTable.filename, updatedAt: iptvSharedPlaylistTable.updatedAt,
+  count: sql<number>`(SELECT count(*)::int FROM jsonb_object_keys(${iptvSharedPlaylistTable.channels}))`,
+};
+
+async function sharedStatus() {
+  const [row] = await db.select(sharedMeta).from(iptvSharedPlaylistTable).where(eq(iptvSharedPlaylistTable.id, 1));
+  return row ?? null;
+}
+
+function channelIdentity(channel: IptvImportedChannel) {
+  return channel.epg
+    ? JSON.stringify([channel.epg.toLowerCase(), channel.name.toLowerCase()])
+    : JSON.stringify([channel.name.toLowerCase(), channel.category.toLowerCase()]);
+}
+
+async function importedEntries(user: Account): Promise<[number, IptvImportedChannel][]> {
+  if (user.sharedM3u) {
+    const [shared] = await db.select({ channels: iptvSharedPlaylistTable.channels })
+      .from(iptvSharedPlaylistTable).where(eq(iptvSharedPlaylistTable.id, 1));
+    if (shared) return Object.entries(shared.channels).sort(([, a], [, b]) => a.position - b.position)
+      .map(([index, channel]) => [Number(index), channel]);
+  }
+  return [...user.importedChannels.entries()];
+}
+
+router.get("/iptv/admin/shared-m3u", requireAdminAuth, onlyAdmin, async (_req, res) => {
+  protectResponse(res);
+  res.json(await sharedStatus());
+});
+
+router.put("/iptv/admin/shared-m3u", requireAdminAuth, onlyAdmin, async (req, res) => {
+  protectResponse(res);
+  const { m3uText: text, filename } = req.body ?? {};
+  let parsed: IptvImportedChannel[];
+  try {
+    if (typeof text !== "string" || Buffer.byteLength(text) > 1536 * 1024) throw new Error("Invalid M3U upload");
+    parsed = parsePlaylist(text);
+  } catch {
+    res.status(422).json({ error: "Sube un M3U válido de hasta 1,5 MB con canales en vivo." });
+    return;
+  }
+  const name = typeof filename === "string" ? m3uText(filename).slice(0, 150) || "lista.m3u" : "lista.m3u";
+  const saved = await db.transaction(async tx => {
+    await tx.execute(sql`select pg_advisory_xact_lock(901753041)`);
+    const [before] = await tx.select().from(iptvSharedPlaylistTable).where(eq(iptvSharedPlaylistTable.id, 1));
+    let nextIndex = before?.nextIndex ?? firstSharedIndex;
+    const available = new Map<string, string[]>();
+    for (const [index, channel] of Object.entries(before?.channels ?? {})) {
+      const identity = channelIdentity(channel);
+      const siblings = available.get(identity) ?? [];
+      siblings.push(index);
+      available.set(identity, siblings);
+    }
+    const channels: Record<string, IptvSharedEntry> = {};
+    for (const [position, channel] of parsed.entries()) {
+      const identity = channelIdentity(channel);
+      const index = available.get(identity)?.shift() ?? String(nextIndex++);
+      channels[index] = { ...channel, position };
+    }
+    const data = { filename: name, nextIndex, channels, updatedAt: new Date() };
+    await tx.insert(iptvSharedPlaylistTable).values({ id: 1, ...data })
+      .onConflictDoUpdate({ target: iptvSharedPlaylistTable.id, set: data });
+    return { filename: name, updatedAt: data.updatedAt, count: parsed.length };
+  });
+  res.json(saved);
+});
 
 async function sendPlaylist(res: Response, user: Account) {
   const channels = await assignedChannels(user.channelIds);
@@ -111,7 +181,7 @@ async function sendPlaylist(res: Response, user: Account) {
     lines.push(`#EXTINF:-1 tvg-id="${channel.id}" tvg-name="${name}" tvg-logo="${m3uText(channel.logo)}" group-title="${m3uText(channel.category)}",${name}`);
     lines.push(playbackUrl(channel.id, user.playlistKey));
   }
-  for (const [index, channel] of user.importedChannels.entries()) {
+  for (const [index, channel] of await importedEntries(user)) {
     const name = m3uText(channel.name);
     lines.push(`#EXTINF:-1 tvg-id="${m3uText(channel.epg)}" tvg-name="${name}" tvg-logo="${importedLogo(user, index, channel)}" group-title="${m3uText(channel.category)}",${name}`);
     lines.push(importedUrl(user, index));
@@ -122,7 +192,10 @@ async function sendPlaylist(res: Response, user: Account) {
 
 router.get("/iptv/admin/users", requireAdminAuth, onlyAdmin, async (_req, res) => {
   protectResponse(res);
-  res.json(await db.select(userFields).from(iptvUsersTable).orderBy(asc(iptvUsersTable.username)));
+  const [users, shared] = await Promise.all([
+    db.select(userFields).from(iptvUsersTable).orderBy(asc(iptvUsersTable.username)), sharedStatus(),
+  ]);
+  res.json(users.map(user => shared && user.sharedM3u ? { ...user, importedCount: shared.count } : user));
 });
 
 router.get("/iptv/admin/channels", requireAdminAuth, onlyAdmin, async (_req, res) => {
@@ -155,10 +228,9 @@ async function createUser(req: Request, res: Response, mode: "catalog" | "merge"
   let provider: IptvProvider | null = null;
   try {
     if (mode === "merge") ({ channels: importedChannels, provider } = await importChannels(req.body));
-    if (fromFile) {
-      const text = req.body?.m3uText;
-      if (typeof text !== "string" || Buffer.byteLength(text) > 1536 * 1024) throw new Error("Invalid M3U upload");
-      importedChannels = parsePlaylist(text);
+    if (fromFile && !(await sharedStatus())) {
+      res.status(409).json({ error: "Guarda primero la lista M3U compartida." });
+      return;
     }
   } catch {
     res.status(422).json({ error: fromFile ? "Sube un M3U válido de hasta 1,5 MB con enlaces de canales en vivo." : "No se pudieron unir las listas. Comprueba los datos del proveedor y que tu M3U contenga canales válidos." });
@@ -167,7 +239,7 @@ async function createUser(req: Request, res: Response, mode: "catalog" | "merge"
   const passwordHash = await passwordHashFor(password);
   const expiresAt = new Date(Date.now() + days * 86400000);
   const playlistKey = "iptv_" + randomBytes(32).toString("base64url");
-  const [created] = await db.insert(iptvUsersTable).values({ username, passwordHash, playlistKey, channelIds: ids, expiresAt, importedChannels, provider })
+  const [created] = await db.insert(iptvUsersTable).values({ username, passwordHash, playlistKey, channelIds: ids, expiresAt, importedChannels, provider, sharedM3u: fromFile })
     .onConflictDoNothing({ target: iptvUsersTable.username }).returning(userFields);
   if (!created) { res.status(409).json({ error: "Ese usuario IPTV ya existe." }); return; }
   protectResponse(res);
@@ -276,8 +348,8 @@ const catalogActions = new Map([
   ["get_series_categories", ""], ["get_series", "category_id"], ["get_series_info", "series_id"],
 ]);
 
-function accountProvider(user: Pick<Account, "provider" | "importedChannels" | "username">) {
-  return user.provider ?? (fileAccount(user.username) ? null : providerFromChannel(user.importedChannels.at(-1)));
+function accountProvider(user: Pick<Account, "provider" | "importedChannels" | "sharedM3u">) {
+  return user.provider ?? (user.sharedM3u ? null : providerFromChannel(user.importedChannels.at(-1)));
 }
 
 router.get("/iptv/player_api.php", async (req, res) => {
@@ -312,13 +384,14 @@ router.get("/iptv/player_api.php", async (req, res) => {
   }
   if (action !== "get_live_categories" && action !== "get_live_streams") { res.json([]); return; }
   const channels = await assignedChannels(user.channelIds);
+  const entries = await importedEntries(user);
   const streams = [
     ...channels.map(channel => ({ ...channel, epg: null, source: playbackUrl(channel.id, user.playlistKey) })),
-    ...user.importedChannels.map((channel, index) => ({ id: importedId + index, name: channel.name, logo: importedLogo(user, index, channel),
+    ...entries.map(([index, channel]) => ({ id: importedId + index, name: channel.name, logo: importedLogo(user, index, channel),
       category: channel.category, epg: channel.epg || null, source: importedUrl(user, index) })),
   ];
   const categories = [...new Set(streams.map(channel => channel.category || "En vivo"))];
-  if (!user.importedChannels.length) categories.sort();
+  if (!entries.length) categories.sort();
   if (action === "get_live_categories") {
     res.json(categories.map((category_name, index) => ({ category_id: String(index + 1), category_name, parent_id: 0 })));
     return;
@@ -338,7 +411,8 @@ router.get("/iptv/live/:username/:password/:stream", async (req, res) => {
   if (!user) { res.sendStatus(401); return; }
   const match = /^(\d+)(?:\.m3u8|\.ts)?$/.exec(req.params.stream);
   const id = Number(match?.[1]);
-  if (match && user.importedChannels[id - importedId]) {
+  if (match && id >= importedId && ((await importedEntries(user)).some(([index]) => index === id - importedId) ||
+      (user.sharedM3u && user.importedChannels[id - importedId]))) {
     res.redirect(302, importedUrl(user, id - importedId));
     return;
   }
@@ -349,23 +423,40 @@ router.get("/iptv/live/:username/:password/:stream", async (req, res) => {
 router.get("/iptv/imported/:id", async (req, res) => {
   protectResponse(res);
   const key = req.query.key;
-  const index = Number(req.params.id) - importedId;
-  if (typeof key !== "string" || !keyPattern.test(key) || !Number.isSafeInteger(index) || index < 0 || index >= 20000) {
+  let index = Number(req.params.id) - importedId;
+  if (typeof key !== "string" || !keyPattern.test(key) || !Number.isSafeInteger(index) || index < 0 || index > maxImportedIndex) {
     res.sendStatus(401); return;
   }
   const [user] = await db.select({
-    id: iptvUsersTable.id, enabled: iptvUsersTable.enabled, expiresAt: iptvUsersTable.expiresAt,
+    id: iptvUsersTable.id, sharedM3u: iptvUsersTable.sharedM3u, enabled: iptvUsersTable.enabled, expiresAt: iptvUsersTable.expiresAt,
     playlistKey: iptvUsersTable.playlistKey, passwordHash: iptvUsersTable.passwordHash,
     channel: sql<IptvImportedChannel | null>`${iptvUsersTable.importedChannels} -> ${index}::int`,
   }).from(iptvUsersTable).where(eq(iptvUsersTable.playlistKey, key));
-  const channel = user?.channel;
-  if (!active(user) || !channel) { res.sendStatus(404); return; }
+  if (!user || !active(user)) { res.sendStatus(404); return; }
+  let channel = user.channel;
+  let mediaUser = user;
+  if (user.sharedM3u) {
+    const [shared] = await db.select({ channel: sql<IptvImportedChannel | null>`${iptvSharedPlaylistTable.channels} -> ${String(index)}::text` })
+      .from(iptvSharedPlaylistTable).where(eq(iptvSharedPlaylistTable.id, 1));
+    if (shared) {
+      channel = shared.channel;
+      if (!channel && index < firstSharedIndex && user.channel) {
+        const identity = channelIdentity(user.channel);
+        const [list] = await db.select({ channels: iptvSharedPlaylistTable.channels })
+          .from(iptvSharedPlaylistTable).where(eq(iptvSharedPlaylistTable.id, 1));
+        const match = Object.entries(list?.channels ?? {}).find(([, entry]) => channelIdentity(entry) === identity);
+        if (match) { index = Number(match[0]); channel = match[1]; }
+      }
+      if (channel) mediaUser = { ...user, passwordHash: user.passwordHash + "\0" + channel.url };
+    }
+  } else if (index >= firstSharedIndex) channel = null;
+  if (!channel) { res.sendStatus(404); return; }
   const logo = req.query.logo === "1";
   if (logo && !/^https?:\/\//i.test(channel.logo)) { res.sendStatus(404); return; }
   try {
     const resource = req.query.resource;
-    const origin = logo ? channel.logo : typeof resource === "string" ? decryptResource(resource, user.passwordHash) : channel.url;
-    await deliverMedia(req, res, user, origin, url => importedUrl(user, index, url), logo);
+    const origin = logo ? channel.logo : typeof resource === "string" ? decryptResource(resource, mediaUser.passwordHash) : channel.url;
+    await deliverMedia(req, res, user, origin, url => importedUrl(mediaUser, index, url), logo);
   } catch { if (!res.headersSent && !res.destroyed) res.sendStatus(502); }
 });
 

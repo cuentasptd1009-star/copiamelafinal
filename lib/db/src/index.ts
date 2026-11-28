@@ -45,8 +45,21 @@ export async function runMigrations(): Promise<void> {
   await pool.query(`ALTER TABLE iptv_users
     ADD COLUMN IF NOT EXISTS expires_at timestamptz,
     ADD COLUMN IF NOT EXISTS provider jsonb,
+    ADD COLUMN IF NOT EXISTS shared_m3u boolean NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS imported_channels jsonb NOT NULL DEFAULT '[]'::jsonb,
     ADD COLUMN IF NOT EXISTS device_leases jsonb NOT NULL DEFAULT '{}'::jsonb`);
+  await pool.query(`UPDATE iptv_users SET shared_m3u = true
+    WHERE NOT shared_m3u AND provider IS NULL AND cardinality(channel_ids) = 0
+      AND jsonb_array_length(imported_channels) > 0
+      AND (username ~ '^m3[acdefghjkmnpqrtuvwxy346789]{6}$'
+        OR username ~ '^iptv-[a-f0-9]{20}@supertv2[.]com$')`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS iptv_shared_playlist (
+    id integer PRIMARY KEY,
+    filename text NOT NULL,
+    next_index integer NOT NULL,
+    channels jsonb NOT NULL,
+    updated_at timestamptz NOT NULL
+  )`);
 }
 
 export * from "./schema";

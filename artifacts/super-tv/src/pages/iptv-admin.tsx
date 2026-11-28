@@ -13,6 +13,7 @@ import { useToast } from '@/hooks/use-toast';
 
 type Channel = { id: number; name: string; category: string | null; logo: string | null };
 type Account = { id: number; username: string; channelIds: number[]; importedCount?: number; enabled: boolean; expiresAt: string | null };
+type SharedM3u = { filename: string; count: number; updatedAt: string };
 type Unit = 'days' | 'months' | 'years';
 const units = { days: 'Días', months: 'Meses', years: 'Años' };
 const xtreamBase = 'https://167-233-103-143.sslip.io';
@@ -48,6 +49,7 @@ export function IptvAdmin() {
   const client = useQueryClient();
   const [fileMode, setFileMode] = useState(false);
   const [playlistFile, setPlaylistFile] = useState<File | null>(null);
+  const [fileInputVersion, setFileInputVersion] = useState(0);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [search, setSearch] = useState('');
@@ -69,18 +71,33 @@ export function IptvAdmin() {
   const allAssigned = available.length > 0 && assigned.length === available.length;
   const showError = (error: Error) => toast({ variant: 'destructive', title: error.message });
 
+  const sharedKey = ['admin', 'iptv', 'shared-m3u'];
+  const shared = useQuery({
+    queryKey: sharedKey, enabled: fileMode,
+    queryFn: async () => (await (await request('/shared-m3u')).json()) as SharedM3u | null,
+  });
+  const savePlaylist = useMutation({
+    mutationFn: async (file: File) => {
+      if (file.size > 1536 * 1024) throw new Error('Selecciona un archivo M3U de hasta 1,5 MB.');
+      const body = JSON.stringify({ filename: file.name, m3uText: await file.text() });
+      if (new Blob([body]).size >= 2 * 1024 * 1024) throw new Error('El archivo M3U supera el tamaño permitido.');
+      return (await (await request('/shared-m3u', { method: 'PUT', body })).json()) as SharedM3u;
+    },
+    onSuccess: saved => {
+      client.setQueryData(sharedKey, saved);
+      void client.invalidateQueries({ queryKey: usersKey });
+      setPlaylistFile(null);
+      setFileInputVersion(version => version + 1);
+      toast({ title: 'Lista M3U compartida guardada' });
+    },
+    onError: showError,
+  });
+
   const create = useMutation({
     mutationFn: async () => {
       const duration = { amount: Number(amount), unit };
-      if (fileMode && (!playlistFile || playlistFile.size > 1536 * 1024)) {
-        throw new Error('Selecciona un archivo M3U de hasta 1,5 MB.');
-      }
-      const body = JSON.stringify(fileMode && playlistFile
-        ? { m3uText: await playlistFile.text(), duration }
+      const body = JSON.stringify(fileMode ? { duration }
         : { username, password, channelIds: assigned.map(channel => channel.id), duration });
-      if (fileMode && new Blob([body]).size >= 2 * 1024 * 1024) {
-        throw new Error('El archivo M3U supera el tamaño permitido.');
-      }
       const response = await request(fileMode ? '/from-m3u' : '/users', { method: 'POST', body });
       const account: Account & { accessUrl: string; password?: string; serverUrl?: string } = await response.json();
       return { url: account.accessUrl, username: account.username, password: account.password ?? password,
@@ -177,15 +194,27 @@ export function IptvAdmin() {
       <form onSubmit={submit} className="space-y-3 rounded-lg border border-border p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">{fileMode ? 'Acceso mediante archivo M3U' : 'Crear usuario IPTV'}</h3>
-          <Button type="button" variant="outline" size="sm" disabled={create.isPending} onClick={() => {
+          <Button type="button" variant="outline" size="sm" disabled={create.isPending || savePlaylist.isPending} onClick={() => {
             setFileMode(!fileMode); setPlaylistFile(null); setAccessUrl(''); setXtream(null); setCopyValue('');
           }}>{fileMode ? 'Volver a usuarios IPTV' : 'Crear acceso IPTV mediante archivo M3U'}</Button>
         </div>
         {fileMode ? (
-          <label className="block text-sm">Archivo M3U
-            <Input type="file" accept=".m3u,.m3u8" required disabled={create.isPending}
-              onChange={event => setPlaylistFile(event.target.files?.[0] ?? null)} />
-          </label>
+          <div className="space-y-2 rounded border border-border p-3">
+            <h4 className="text-sm font-semibold">Lista M3U compartida</h4>
+            {shared.isPending && <p className="text-sm">Cargando…</p>}
+            {shared.isError && <p className="text-sm text-destructive">No se pudo consultar la lista guardada.</p>}
+            {shared.data && <p className="break-words text-sm">{shared.data.filename} · {shared.data.count} canales</p>}
+            <label className="block text-sm">{shared.data ? 'Archivo M3U de reemplazo' : 'Archivo M3U'}
+              <Input key={fileInputVersion} type="file" accept=".m3u,.m3u8" disabled={create.isPending || savePlaylist.isPending}
+                onChange={event => setPlaylistFile(event.target.files?.[0] ?? null)} />
+            </label>
+            <Button type="button" variant="outline" size="sm"
+              disabled={!playlistFile || savePlaylist.isPending || create.isPending}
+              onClick={() => { if (playlistFile) savePlaylist.mutate(playlistFile); }}>
+              {savePlaylist.isPending ? 'Guardando…' : shared.data ? 'Reemplazar lista' : 'Guardar lista M3U'}
+            </Button>
+            <p className="text-xs text-muted-foreground">Los cambios se aplican a todas las cuentas M3U cuando el reproductor actualiza la lista.</p>
+          </div>
         ) : <>
         <label className="block text-sm">Usuario
           <Input value={username} onChange={event => setUsername(event.target.value)} autoComplete="off"
@@ -228,7 +257,7 @@ export function IptvAdmin() {
             ))}
           </div>
         </fieldset>}
-        <Button type="submit" disabled={create.isPending || (fileMode ? !playlistFile : !assigned.length)}>
+        <Button type="submit" disabled={create.isPending || savePlaylist.isPending || (fileMode ? !shared.data : !assigned.length)}>
           {create.isPending ? 'Creando…' : fileMode ? 'Generar acceso IPTV' : 'Crear usuario IPTV'}
         </Button>
         {fileMode && xtream && (
