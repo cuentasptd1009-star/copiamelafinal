@@ -198,6 +198,14 @@ router.patch("/iptv/admin/users/:id", requireAdminAuth, onlyAdmin, async (req, r
   res.json(updated);
 });
 
+router.delete("/iptv/admin/users/:id", requireAdminAuth, onlyAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1 || id > 2147483647) { res.sendStatus(400); return; }
+  const [deleted] = await db.delete(iptvUsersTable).where(eq(iptvUsersTable.id, id)).returning({ id: iptvUsersTable.id });
+  if (!deleted) { res.sendStatus(404); return; }
+  res.status(204).end();
+});
+
 router.get("/iptv/admin/users/:id/access", requireAdminAuth, onlyAdmin, async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id < 1 || id > 2147483647) { res.sendStatus(400); return; }

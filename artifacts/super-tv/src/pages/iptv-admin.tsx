@@ -2,6 +2,10 @@ import { useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiBase } from '@/lib/api';
 import { getToken } from '@/lib/auth';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -53,6 +57,7 @@ export function IptvAdmin() {
   const [xtream, setXtream] = useState<{ username: string; password: string; server: string } | null>(null);
   const [amount, setAmount] = useState('30');
   const [unit, setUnit] = useState<Unit>('days');
+  const [deleteTarget, setDeleteTarget] = useState<Account | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [renewAmount, setRenewAmount] = useState('30');
@@ -99,6 +104,23 @@ export function IptvAdmin() {
       method: 'PATCH', body: JSON.stringify({ enabled: !account.enabled }),
     }),
     onSuccess: () => void client.invalidateQueries({ queryKey: usersKey }),
+    onError: showError,
+  });
+
+  const deleteAccount = useMutation({
+    mutationFn: (account: Account) => request(`/users/${account.id}`, { method: 'DELETE' }),
+    onSuccess: (_response, account) => {
+      setDeleteTarget(null);
+      setEditing(current => current === account.id ? null : current);
+      setCopyValue('');
+      if (xtream?.username === account.username) {
+        setAccessUrl('');
+        setXtream(null);
+      }
+      client.setQueryData<Account[]>(usersKey, current => current?.filter(user => user.id !== account.id));
+      void client.invalidateQueries({ queryKey: usersKey });
+      toast({ title: 'Acceso IPTV eliminado' });
+    },
     onError: showError,
   });
 
@@ -252,6 +274,10 @@ export function IptvAdmin() {
               <Button size="sm" variant="ghost" disabled={changeState.isPending} onClick={() => changeState.mutate(account)}>
                 {account.enabled ? 'Desactivar' : 'Activar'}
               </Button>
+              <Button size="sm" variant="ghost" className="text-destructive"
+                disabled={deleteAccount.isPending} onClick={() => setDeleteTarget(account)}>
+                Eliminar acceso
+              </Button>
             </div>
             {editing === account.id && (
               <div className="grid w-full gap-3 rounded border border-border p-2 sm:grid-cols-2">
@@ -277,6 +303,28 @@ export function IptvAdmin() {
         ))}
         {copyValue && <Textarea aria-label="Texto para copiar" readOnly value={copyValue} onFocus={event => event.target.select()} />}
       </section>
+      <AlertDialog open={deleteTarget !== null} onOpenChange={open => {
+        if (!open && !deleteAccount.isPending) setDeleteTarget(null);
+      }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>¿Eliminar el acceso IPTV?</AlertDialogTitle>
+            <AlertDialogDescription>
+              El acceso de {deleteTarget?.username} se borrará de forma permanente. Su usuario y su enlace M3U dejarán de funcionar.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteAccount.isPending}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={deleteAccount.isPending || !deleteTarget} onClick={event => {
+                event.preventDefault();
+                if (deleteTarget) deleteAccount.mutate(deleteTarget);
+              }}>
+              {deleteAccount.isPending ? 'Eliminando…' : 'Eliminar acceso'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
