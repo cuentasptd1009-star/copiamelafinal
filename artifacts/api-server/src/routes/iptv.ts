@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, scrypt, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { Router, type Request, type Response } from "express";
 import { asc, eq, inArray, sql } from "drizzle-orm";
@@ -18,6 +18,8 @@ function derivePassword(password: string, salt: string): Promise<Buffer> {
 const publicBase = (process.env.IPTV_PUBLIC_BASE || "https://167-233-103-143.sslip.io").replace(/\/+$/, "");
 const usernamePattern = /^[a-z0-9][a-z0-9._-]{2,31}$/;
 const fileUsernamePattern = /^iptv-[a-f0-9]{20}@supertv2\.com$/;
+const shortFileUsernamePattern = /^m3[acdefghjkmnpqrtuvwxy346789]{6}$/;
+const fileCodeAlphabet = "acdefghjkmnpqrtuvwxy346789";
 const keyPattern = /^iptv_[A-Za-z0-9_-]{43}$/;
 const hlsUrl = /\.m3u8(?:[?#]|$)|\/hls\//i;
 const userFields = {
@@ -122,8 +124,10 @@ router.get("/iptv/admin/channels", requireAdminAuth, onlyAdmin, async (_req, res
 async function createUser(req: Request, res: Response, mode: "catalog" | "merge" | "file") {
   const fromFile = mode === "file";
   const enteredUsername = typeof req.body?.username === "string" ? req.body.username.trim().toLowerCase() : "";
-  const username = fromFile ? `iptv-${randomBytes(10).toString("hex")}@supertv2.com` : enteredUsername;
-  const password = fromFile ? randomBytes(18).toString("hex") : req.body?.password;
+  const username = fromFile
+    ? "m3" + Array.from({ length: 6 }, () => fileCodeAlphabet[randomInt(fileCodeAlphabet.length)]).join("")
+    : enteredUsername;
+  const password = fromFile ? username : req.body?.password;
   const channelIds = mode === "catalog" ? req.body?.channelIds : [];
   const days = req.body?.duration === undefined ? 30 : daysFrom(req.body.duration);
   if (days === null || (!fromFile && !usernamePattern.test(username)) || typeof password !== "string" || password.length < 8 || password.length > 128 ||
@@ -243,7 +247,7 @@ const catalogActions = new Map([
 ]);
 
 function accountProvider(user: Pick<Account, "provider" | "importedChannels" | "username">) {
-  return user.provider ?? (fileUsernamePattern.test(user.username) ? null : providerFromChannel(user.importedChannels.at(-1)));
+  return user.provider ?? ((fileUsernamePattern.test(user.username) || shortFileUsernamePattern.test(user.username)) ? null : providerFromChannel(user.importedChannels.at(-1)));
 }
 
 router.get("/iptv/player_api.php", async (req, res) => {
