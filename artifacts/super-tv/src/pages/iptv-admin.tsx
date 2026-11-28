@@ -42,13 +42,15 @@ async function request(path: string, options: RequestInit = {}) {
 export function IptvAdmin() {
   const { toast } = useToast();
   const client = useQueryClient();
+  const [fileMode, setFileMode] = useState(false);
+  const [playlistFile, setPlaylistFile] = useState<File | null>(null);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Set<number> | null>(null);
   const [copyValue, setCopyValue] = useState('');
   const [accessUrl, setAccessUrl] = useState('');
-  const [xtream, setXtream] = useState<{ username: string; password: string } | null>(null);
+  const [xtream, setXtream] = useState<{ username: string; password: string; server: string } | null>(null);
   const [amount, setAmount] = useState('30');
   const [unit, setUnit] = useState<Unit>('days');
   const [editing, setEditing] = useState<number | null>(null);
@@ -64,16 +66,24 @@ export function IptvAdmin() {
 
   const create = useMutation({
     mutationFn: async () => {
-      const response = await request('/users', {
-        method: 'POST',
-        body: JSON.stringify({ username, password, channelIds: assigned.map(channel => channel.id), duration: { amount: Number(amount), unit } }),
-      });
-      const account: Account & { accessUrl: string } = await response.json();
-      return { url: account.accessUrl, username: account.username, password };
+      const duration = { amount: Number(amount), unit };
+      if (fileMode && (!playlistFile || playlistFile.size > 1536 * 1024)) {
+        throw new Error('Selecciona un archivo M3U de hasta 1,5 MB.');
+      }
+      const body = JSON.stringify(fileMode && playlistFile
+        ? { m3uText: await playlistFile.text(), duration }
+        : { username, password, channelIds: assigned.map(channel => channel.id), duration });
+      if (fileMode && new Blob([body]).size >= 2 * 1024 * 1024) {
+        throw new Error('El archivo M3U supera el tamaño permitido.');
+      }
+      const response = await request(fileMode ? '/from-m3u' : '/users', { method: 'POST', body });
+      const account: Account & { accessUrl: string; password?: string; serverUrl?: string } = await response.json();
+      return { url: account.accessUrl, username: account.username, password: account.password ?? password,
+        server: account.serverUrl ?? xtreamBase };
     },
     onSuccess: account => {
       setAccessUrl(account.url);
-      setXtream({ username: account.username, password: account.password });
+      setXtream({ username: account.username, password: account.password, server: account.server });
       setAmount('30');
       setUnit('days');
       setUsername('');
@@ -143,7 +153,18 @@ export function IptvAdmin() {
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       <form onSubmit={submit} className="space-y-3 rounded-lg border border-border p-4">
-        <h3 className="font-semibold">Crear usuario IPTV</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold">{fileMode ? 'Acceso mediante archivo M3U' : 'Crear usuario IPTV'}</h3>
+          <Button type="button" variant="outline" size="sm" disabled={create.isPending} onClick={() => {
+            setFileMode(!fileMode); setPlaylistFile(null); setAccessUrl(''); setXtream(null); setCopyValue('');
+          }}>{fileMode ? 'Volver a usuarios IPTV' : 'Crear acceso IPTV mediante archivo M3U'}</Button>
+        </div>
+        {fileMode ? (
+          <label className="block text-sm">Archivo M3U
+            <Input type="file" accept=".m3u,.m3u8" required disabled={create.isPending}
+              onChange={event => setPlaylistFile(event.target.files?.[0] ?? null)} />
+          </label>
+        ) : <>
         <label className="block text-sm">Usuario
           <Input value={username} onChange={event => setUsername(event.target.value)} autoComplete="off"
             required minLength={3} maxLength={32} pattern="[A-Za-z0-9][A-Za-z0-9._\x2D]{2,31}" disabled={create.isPending} />
@@ -152,11 +173,12 @@ export function IptvAdmin() {
           <Input type="password" autoComplete="new-password" value={password} onChange={event => setPassword(event.target.value)}
             required minLength={8} maxLength={128} disabled={create.isPending} />
         </label>
+        </>}
         <div className="space-y-1">
           <p className="text-sm">Duración del servicio</p>
           <DurationFields amount={amount} unit={unit} setAmount={setAmount} setUnit={setUnit} />
         </div>
-        <fieldset disabled={create.isPending} className="space-y-2">
+        {!fileMode && <fieldset disabled={create.isPending} className="space-y-2">
           <legend className="text-sm">Canales asignados ({assigned.length})</legend>
           <Button type="button" size="sm" variant={allAssigned ? 'default' : 'outline'} aria-pressed={allAssigned}
             disabled={!available.length} onClick={() => setSelected(allAssigned ? new Set() : null)}>
@@ -183,15 +205,22 @@ export function IptvAdmin() {
               </label>
             ))}
           </div>
-        </fieldset>
-        <Button type="submit" disabled={create.isPending || !assigned.length}>
-          {create.isPending ? 'Creando…' : 'Crear usuario IPTV'}
+        </fieldset>}
+        <Button type="submit" disabled={create.isPending || (fileMode ? !playlistFile : !assigned.length)}>
+          {create.isPending ? 'Creando…' : fileMode ? 'Generar acceso IPTV' : 'Crear usuario IPTV'}
         </Button>
+        {fileMode && xtream && (
+          <dl className="grid gap-1 break-all rounded border border-border p-2 text-sm">
+            <div><dt className="inline font-medium">Servidor </dt><dd className="inline">{xtream.server}</dd></div>
+            <div><dt className="inline font-medium">Usuario </dt><dd className="inline">{xtream.username}</dd></div>
+            <div><dt className="inline font-medium">Clave </dt><dd className="inline">{xtream.password}</dd></div>
+          </dl>
+        )}
         {accessUrl && (
           <div className="flex flex-wrap items-center gap-2 rounded border border-border p-2">
             <Button type="button" variant="outline" onClick={() => void copy(accessUrl, 'URL de acceso copiada')}>Copiar URL de acceso</Button>
             {xtream && <Button type="button" variant="outline" onClick={() => void copy(
-              `Servidor: ${xtreamBase}\nUsuario: ${xtream.username}\nContraseña: ${xtream.password}`, 'Datos Xtream copiados'
+              `Servidor: ${xtream.server}\nUsuario: ${xtream.username}\nContraseña: ${xtream.password}`, 'Datos Xtream copiados'
             )}>Copiar datos Xtream</Button>}
             <Button type="button" variant="ghost" onClick={() => { setAccessUrl(''); setXtream(null); setCopyValue(''); }}>Cerrar</Button>
           </div>

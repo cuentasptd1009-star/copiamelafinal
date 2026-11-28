@@ -64,7 +64,7 @@ async function playlistText(response: IncomingMessage, prefix = Buffer.alloc(0),
   return Buffer.concat(blocks).toString("utf8");
 }
 
-function parsePlaylist(text: string, base?: string): IptvImportedChannel[] {
+export function parsePlaylist(text: string, base?: string): IptvImportedChannel[] {
   if (!text.trimStart().startsWith("#EXTM3U")) throw new Error("La lista debe ser un archivo M3U válido.");
   const channels: IptvImportedChannel[] = [];
   let info: Omit<IptvImportedChannel, "url"> | undefined;

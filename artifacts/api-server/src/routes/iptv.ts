@@ -5,7 +5,7 @@ import { asc, eq, inArray, sql } from "drizzle-orm";
 import { channelsTable, db, iptvUsersTable, type IptvImportedChannel, type IptvProvider } from "@workspace/db";
 import { requireAdminAuth } from "../lib/auth.js";
 
-import { decryptResource, encryptResource, importChannels, providerCatalog, providerFromChannel, providerMedia, relayImported } from "../lib/iptv-import.js";
+import { decryptResource, encryptResource, importChannels, parsePlaylist, providerCatalog, providerFromChannel, providerMedia, relayImported } from "../lib/iptv-import.js";
 
 const router = Router();
 const importedId = 1_000_000_000;
@@ -17,6 +17,7 @@ function derivePassword(password: string, salt: string): Promise<Buffer> {
 }
 const publicBase = (process.env.IPTV_PUBLIC_BASE || "https://167-233-103-143.sslip.io").replace(/\/+$/, "");
 const usernamePattern = /^[a-z0-9][a-z0-9._-]{2,31}$/;
+const fileUsernamePattern = /^iptv-[a-f0-9]{20}@supertv2\.com$/;
 const keyPattern = /^iptv_[A-Za-z0-9_-]{43}$/;
 const hlsUrl = /\.m3u8(?:[?#]|$)|\/hls\//i;
 const userFields = {
@@ -44,7 +45,7 @@ async function passwordHashFor(password: string) {
 
 async function authenticate(usernameInput: unknown, password: unknown) {
   const username = typeof usernameInput === "string" ? usernameInput.toLowerCase() : "";
-  if (!usernamePattern.test(username) || typeof password !== "string" || password.length < 8 || password.length > 128) return null;
+  if ((!usernamePattern.test(username) && !fileUsernamePattern.test(username)) || typeof password !== "string" || password.length < 8 || password.length > 128) return null;
   const [user] = await db.select().from(iptvUsersTable).where(eq(iptvUsersTable.username, username));
   if (!user || !active(user) || !keyPattern.test(user.playlistKey)) return null;
   const [salt, hash] = user.passwordHash.split(":");
@@ -118,15 +119,17 @@ router.get("/iptv/admin/channels", requireAdminAuth, onlyAdmin, async (_req, res
   res.json(channels.filter(channel => hlsUrl.test(channel.streamUrl)).map(({ id, name, logo, category }) => ({ id, name, logo, category })));
 });
 
-async function createUser(req: Request, res: Response, merged: boolean) {
-  const username = typeof req.body?.username === "string" ? req.body.username.trim().toLowerCase() : "";
-  const password = req.body?.password;
-  const channelIds = merged ? [] : req.body?.channelIds;
+async function createUser(req: Request, res: Response, mode: "catalog" | "merge" | "file") {
+  const fromFile = mode === "file";
+  const enteredUsername = typeof req.body?.username === "string" ? req.body.username.trim().toLowerCase() : "";
+  const username = fromFile ? `iptv-${randomBytes(10).toString("hex")}@supertv2.com` : enteredUsername;
+  const password = fromFile ? randomBytes(18).toString("hex") : req.body?.password;
+  const channelIds = mode === "catalog" ? req.body?.channelIds : [];
   const days = req.body?.duration === undefined ? 30 : daysFrom(req.body.duration);
-  if (days === null || !usernamePattern.test(username) || typeof password !== "string" || password.length < 8 || password.length > 128 ||
-      !Array.isArray(channelIds) || (!merged && channelIds.length < 1) || channelIds.length > 2000 ||
+  if (days === null || (!fromFile && !usernamePattern.test(username)) || typeof password !== "string" || password.length < 8 || password.length > 128 ||
+      !Array.isArray(channelIds) || (mode === "catalog" && channelIds.length < 1) || channelIds.length > 2000 ||
       channelIds.some(id => !Number.isInteger(id) || id < 1 || id > 2147483647)) {
-    res.status(400).json({ error: "Usa un nombre de 3 a 32 caracteres, una contraseña de 8 a 128 y selecciona canales." });
+    res.status(400).json({ error: fromFile ? "La duración del servicio debe ser válida." : "Usa un nombre de 3 a 32 caracteres, una contraseña de 8 a 128 y selecciona canales." });
     return;
   }
   const ids = [...new Set<number>(channelIds)];
@@ -138,9 +141,14 @@ async function createUser(req: Request, res: Response, merged: boolean) {
   let importedChannels: IptvImportedChannel[] = [];
   let provider: IptvProvider | null = null;
   try {
-    if (merged) ({ channels: importedChannels, provider } = await importChannels(req.body));
+    if (mode === "merge") ({ channels: importedChannels, provider } = await importChannels(req.body));
+    if (fromFile) {
+      const text = req.body?.m3uText;
+      if (typeof text !== "string" || Buffer.byteLength(text) > 1536 * 1024) throw new Error("Invalid M3U upload");
+      importedChannels = parsePlaylist(text);
+    }
   } catch {
-    res.status(422).json({ error: "No se pudieron unir las listas. Comprueba los datos del proveedor y que tu M3U contenga canales válidos." });
+    res.status(422).json({ error: fromFile ? "Sube un M3U válido de hasta 1,5 MB con enlaces de canales en vivo." : "No se pudieron unir las listas. Comprueba los datos del proveedor y que tu M3U contenga canales válidos." });
     return;
   }
   const passwordHash = await passwordHashFor(password);
@@ -150,10 +158,12 @@ async function createUser(req: Request, res: Response, merged: boolean) {
     .onConflictDoNothing({ target: iptvUsersTable.username }).returning(userFields);
   if (!created) { res.status(409).json({ error: "Ese usuario IPTV ya existe." }); return; }
   protectResponse(res);
-  res.status(201).json({ ...created, accessUrl: `${publicBase}/api/iptv/list.m3u8?key=${playlistKey}` });
+  res.status(201).json({ ...created, accessUrl: `${publicBase}/api/iptv/list.m3u8?key=${playlistKey}`, ...(fromFile ? { password, serverUrl: publicBase } : {}) });
 }
-router.post("/iptv/admin/users", requireAdminAuth, onlyAdmin, (req, res) => createUser(req, res, false));
-router.post("/iptv/admin/merge", requireAdminAuth, onlyAdmin, (req, res) => createUser(req, res, true));
+router.post("/iptv/admin/users", requireAdminAuth, onlyAdmin, (req, res) => createUser(req, res, "catalog"));
+router.post("/iptv/admin/merge", requireAdminAuth, onlyAdmin, (req, res) => createUser(req, res, "merge"));
+
+router.post("/iptv/admin/from-m3u", requireAdminAuth, onlyAdmin, (req, res) => createUser(req, res, "file"));
 
 router.patch("/iptv/admin/users/:id", requireAdminAuth, onlyAdmin, async (req, res) => {
   const id = Number(req.params.id);
@@ -232,8 +242,8 @@ const catalogActions = new Map([
   ["get_series_categories", ""], ["get_series", "category_id"], ["get_series_info", "series_id"],
 ]);
 
-function accountProvider(user: Pick<Account, "provider" | "importedChannels">) {
-  return user.provider ?? providerFromChannel(user.importedChannels.at(-1));
+function accountProvider(user: Pick<Account, "provider" | "importedChannels" | "username">) {
+  return user.provider ?? (fileUsernamePattern.test(user.username) ? null : providerFromChannel(user.importedChannels.at(-1)));
 }
 
 router.get("/iptv/player_api.php", async (req, res) => {
