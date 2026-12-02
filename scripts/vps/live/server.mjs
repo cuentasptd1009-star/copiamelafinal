@@ -548,24 +548,14 @@ export function createLiveServer(options = {}) {
     void warmSelectedChannels();
   }, 2000); sweep.unref();
 
-  const playoutClocks = new Map();
   async function playablePlaylist(raw, directory, now = Date.now()) {
-    const latest = raw.trimEnd().split(/\r?\n/).findLast(line => /^seg_\d+\.ts$/.test(line));
-    if (!latest) return playoutPlaylist(raw, now);
-    let clock = playoutClocks.get(directory);
-    if (!clock) {
-      if (playoutClocks.size >= 128) playoutClocks.delete(playoutClocks.keys().next().value);
-      clock = { correction: 0 };
-      playoutClocks.set(directory, clock);
+    let text = playoutPlaylist(raw, now);
+    if (!text.includes('#EXTINF:')) {
+      const latest = [...raw.matchAll(/^seg_\d+\.ts$/gm)].at(-1)?.[0];
+      const published = latest && await stat(path.join(directory, latest)).catch(() => null);
+      if (published) text = playoutPlaylist(raw, now, published.mtimeMs);
     }
-    if (clock.segment !== latest) {
-      const published = await stat(path.join(directory, latest)).catch(() => null);
-      if (published && (!clock.segment || latest >= clock.segment)) {
-        clock.segment = latest;
-        clock.publishedAt = published.mtimeMs;
-      }
-    }
-    return playoutPlaylist(raw, now, clock.segment === latest ? clock.publishedAt : undefined, clock);
+    return text;
   }
 
   const server = http.createServer(async (req, res) => {
