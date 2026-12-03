@@ -14,7 +14,7 @@ import { apiBase } from '@/lib/api';
 import { normalizeKey } from '@/lib/tv-remote';
 import { liveBufferConfig, liveMasterUrl, channelHlsUrl, isLiveChannelEnabled, forgetLiveCapability, attachLiveQualityRecovery } from '@/lib/live-playback';
 
-import { createLiveFragmentTransport, createLiveMediaRecovery, relayBufferConfig } from '@/lib/live-hls-transport';
+import { createLiveFragmentTransport, createLiveMediaRecovery, getRelayBufferConfig } from '@/lib/live-hls-transport';
 
 type VideoFormat = 'hls' | 'dash' | 'flv' | 'native' | 'youtube';
 
@@ -528,10 +528,12 @@ export default function PlayerPage() {
           if (Hls.isSupported()) {
             const isChannel = type === 'channel';
             const transport = isChannel ? createLiveFragmentTransport(Hls) : null;
+            const normalBuffer = isChannel && !enhanced ? await getRelayBufferConfig() : {};
+            if (destroyed) return;
             const hls = new Hls({
               ...(transport ? { fLoader: transport.fLoader } : {}),
               enableWorker: true,
-              ...(isChannel ? (enhanced ? liveBufferConfig : relayBufferConfig) : {
+              ...(isChannel ? (enhanced ? liveBufferConfig : normalBuffer) : {
                 lowLatencyMode: false, backBufferLength: 5, maxBufferLength: 10, maxMaxBufferLength: 20,
               }),
               startFragPrefetch: true,

@@ -1392,6 +1392,7 @@ function parseTextWithLogos(content: string, prefix: string): string {
 const ADMIN_CHANNELS_KEY = ['admin', 'channels'] as const;
 const ADMIN_LIVE_KEY = ['admin', 'live-config'] as const;
 interface LiveAdminConfig {
+  normalBufferSeconds?: number;
   enabledChannelIds: number[];
   maxSelectedChannels: number;
   originalOnly?: boolean;
@@ -1400,11 +1401,11 @@ interface LiveAdminConfig {
   activeChannels: { id: number; ready: boolean; sourceRole?: 'primary' | 'backup' | null }[];
   sourceFailures?: { id: number; primary?: number; backup?: number }[];
 }
-async function liveAdminRequest(path: string, enabled?: boolean): Promise<LiveAdminConfig> {
+async function liveAdminRequest(path: string, settings?: { enabled: boolean } | { seconds: number }): Promise<LiveAdminConfig> {
   const response = await fetch(`${apiBase}/api/live/admin/${path}`, {
-    method: enabled === undefined ? 'GET' : 'PUT',
-    headers: { Authorization: `Bearer ${getToken('admin') || ''}`, ...(enabled === undefined ? {} : { 'Content-Type': 'application/json' }) },
-    ...(enabled === undefined ? {} : { body: JSON.stringify({ enabled }) }),
+    method: settings === undefined ? 'GET' : 'PUT',
+    headers: { Authorization: `Bearer ${getToken('admin') || ''}`, ...(settings === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    ...(settings === undefined ? {} : { body: JSON.stringify(settings) }),
   });
   let data;
   try { data = await response.json(); } catch { throw new Error('El servicio de calidades no está disponible.'); }
@@ -1425,7 +1426,7 @@ function ChannelsManager() {
 
   const liveConfig = useQuery({ queryKey: ADMIN_LIVE_KEY, queryFn: () => liveAdminRequest('config'), retry: 1, refetchInterval: 8000 });
   const liveMutation = useMutation({
-    mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) => liveAdminRequest(`channels/${id}`, enabled),
+    mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) => liveAdminRequest(`channels/${id}`, { enabled }),
     onMutate: () => qc.cancelQueries({ queryKey: ADMIN_LIVE_KEY }),
     onSuccess: (data, input) => {
       qc.setQueryData(ADMIN_LIVE_KEY, data);
@@ -1433,6 +1434,19 @@ function ChannelsManager() {
       toast({ title: input.enabled ? (data.originalOnly ? 'Protección contra pausas activada' : 'Calidades y búfer activados') : 'Retransmisión original restaurada', description: 'La elección quedó guardada para este canal.' });
     },
     onError: (error: Error) => toast({ title: 'No se pudo cambiar la señal', description: error.message, variant: 'destructive' }),
+  });
+  const [normalBufferDraft, setNormalBufferDraft] = useState<string | null>(null);
+  const normalBufferValue = normalBufferDraft ?? String(liveConfig.data?.normalBufferSeconds ?? 12);
+  const normalBufferIsValid = /^\d+$/.test(normalBufferValue) && Number(normalBufferValue) <= 60;
+  const normalBufferMutation = useMutation({
+    mutationFn: (seconds: number) => liveAdminRequest('normal-buffer', { seconds }),
+    onMutate: () => qc.cancelQueries({ queryKey: ADMIN_LIVE_KEY }),
+    onSuccess: data => {
+      qc.setQueryData(ADMIN_LIVE_KEY, data);
+      setNormalBufferDraft(null);
+      toast({ title: 'Búfer de retransmisión guardado' });
+    },
+    onError: (error: Error) => toast({ title: 'No se pudo guardar el búfer', description: error.message, variant: 'destructive' }),
   });
   const [linkBusy, setLinkBusy] = useState<number | null>(null);
   const [externalLink, setExternalLink] = useState<{ name: string; url: string } | null>(null);
@@ -1918,6 +1932,21 @@ function ChannelsManager() {
         {liveConfig.data && <p className="text-xs text-muted-foreground">Procesamiento disponible: {liveConfig.data.maxConcurrentChannels} canal{liveConfig.data.maxConcurrentChannels !== 1 ? 'es' : ''} a la vez. Activos: {liveConfig.data.activeChannels.length}.</p>}
         {liveConfig.isError && <Button size="sm" variant="outline" onClick={() => liveConfig.refetch()}>Reintentar conexión al servicio</Button>}
       </div>
+
+      <form className="rounded-lg border border-border bg-card px-4 py-3 space-y-2" onSubmit={event => {
+        event.preventDefault();
+        if (normalBufferIsValid && liveConfig.data && !normalBufferMutation.isPending) normalBufferMutation.mutate(Number(normalBufferValue));
+      }}>
+        <label htmlFor="normal-buffer-seconds" className="text-sm font-medium">Búfer de retransmisión normal</label>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input id="normal-buffer-seconds" className="w-24" type="number" min={0} max={60} step={1} value={normalBufferValue} onChange={event => setNormalBufferDraft(event.target.value)} disabled={normalBufferMutation.isPending} />
+          <span className="text-sm text-muted-foreground">segundos</span>
+          <Button size="sm" type="submit" disabled={!liveConfig.data || !normalBufferIsValid || normalBufferMutation.isPending}>
+            {normalBufferMutation.isPending ? 'Guardando…' : 'Guardar búfer'}
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground">Para todos los canales HLS en retransmisión normal. Predeterminado: 12 segundos. Usa 0 para desactivar la reserva adicional.</p>
+      </form>
 
       {bulkCategoryOpen && selectionMode && (
         <div className="flex flex-wrap gap-2 items-center p-3 rounded-lg border border-primary/30 bg-primary/5">

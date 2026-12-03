@@ -146,10 +146,12 @@ export function createLiveServer(options = {}) {
   const cooldown = new Map();
   const sourcePreferences = new Map();
   let emissionKeys = {}; let relaySecret = randomBytes(32).toString('base64url');
+  let normalBufferSeconds = 12;
+  const validNormalBuffer = value => Number.isSafeInteger(value) && value >= 0 && value <= 60;
   const database = createChannelLookup();
   const lookupChannel = config.lookupChannel || (id => database.get(id));
   const lookupIptvChannel = config.lookupIptvChannel || ((key, id, device) => database.getForIptv(key, id, device));
-  const relay = createOriginRelay({ getSecret: () => relaySecret, allowPrivate: !!config.allowPrivateOrigins });
+  const relay = createOriginRelay({ getSecret: () => relaySecret, allowPrivate: !!config.allowPrivateOrigins, getNormalBuffer: () => normalBufferSeconds });
   const ready = (async () => {
     if (!config.stateFile) return;
     try {
@@ -159,10 +161,11 @@ export function createLiveServer(options = {}) {
       emissionKeys = data.emissionKeys || {};
       if (typeof emissionKeys !== 'object' || Array.isArray(emissionKeys) || !Object.entries(emissionKeys).every(([id,key]) => /^[1-9]\d*$/.test(id) && typeof key === 'string' && key.length >= 32 && key.length <= 128)) throw new Error('Invalid emission key configuration');
       relaySecret = data.relaySecret || relaySecret;
+      if (validNormalBuffer(data.normalBufferSeconds)) normalBufferSeconds = data.normalBufferSeconds;
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   })();
   let updates = Promise.resolve();
-  const summary = () => ({ enabledChannelIds: [...config.allowed], maxSelectedChannels, originalOnly: config.originalOnly,
+  const summary = () => ({ normalBufferSeconds, enabledChannelIds: [...config.allowed], maxSelectedChannels, originalOnly: config.originalOnly,
     maxConcurrentChannels: config.maxChannels, delaySeconds: DELAY_SECONDS, serverBufferSeconds: SERVER_RESERVE_SECONDS, clientBufferSeconds: CLIENT_RESERVE_SECONDS,
     externalChannelIds: Object.keys(emissionKeys).map(Number),
     authorizationTiming: { ...authorizationTiming },
@@ -178,10 +181,10 @@ export function createLiveServer(options = {}) {
     const session = await response.json();
     if (session.type !== 'admin' || session.role !== 'admin') throw Object.assign(new Error('Admin only'), { status: 403 });
   }
-  async function persist(allowed, keys) {
+  async function persist(allowed, keys, buffer = normalBufferSeconds) {
     if (!config.stateFile) return;
     const temporary = `${config.stateFile}.${randomBytes(4).toString('hex')}.tmp`;
-    await writeFile(temporary, JSON.stringify({ enabledChannelIds: [...allowed], emissionKeys: keys, relaySecret }), { mode: 0o600 });
+    await writeFile(temporary, JSON.stringify({ enabledChannelIds: [...allowed], emissionKeys: keys, relaySecret, normalBufferSeconds: buffer }), { mode: 0o600 });
     await rename(temporary, config.stateFile);
   }
   function updateEmissionKey(id, renew, remove) {
@@ -570,6 +573,11 @@ export function createLiveServer(options = {}) {
     let url;
     try { url = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400); res.end(); return; }
     try { await ready; } catch { res.writeHead(503); res.end('Live configuration unavailable'); return; }
+    if (url.pathname === '/api/live/normal-buffer' && ['GET', 'HEAD'].includes(req.method)) {
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Cache-Control', 'no-store');
+      res.end(JSON.stringify({ seconds: normalBufferSeconds })); return;
+    }
     const token = url.searchParams.get('token') || req.headers.authorization?.replace(/^Bearer /i, '') || '';
     if (url.pathname.startsWith('/api/live/admin/')) {
       try {
@@ -577,6 +585,23 @@ export function createLiveServer(options = {}) {
         await requireAdmin(token);
         res.setHeader('Content-Type', 'application/json');
         if (url.pathname === '/api/live/admin/config' && req.method === 'GET') { res.end(JSON.stringify(summary())); return; }
+        if (url.pathname === '/api/live/admin/normal-buffer' && req.method === 'PUT') {
+          let body = '';
+          for await (const chunk of req) {
+            body += chunk;
+            if (body.length > 4096) throw Object.assign(new Error('Request too large'), { status: 413 });
+          }
+          let value;
+          try { value = JSON.parse(body)?.seconds; } catch { throw Object.assign(new Error('Invalid JSON'), { status: 400 }); }
+          if (!validNormalBuffer(value)) throw Object.assign(new Error('Ingresa entre 0 y 60 segundos enteros.'), { status: 400 });
+          const update = updates.then(async () => {
+            await persist(config.allowed, emissionKeys, value);
+            normalBufferSeconds = value;
+            return summary();
+          });
+          updates = update.catch(() => {});
+          res.end(JSON.stringify(await update)); return;
+        }
         const link = /^\/api\/live\/admin\/channels\/(\d+)\/link$/.exec(url.pathname);
         if (link && ['POST', 'DELETE'].includes(req.method)) {
           const id = Number(link[1]); const channel = channels.get(id);

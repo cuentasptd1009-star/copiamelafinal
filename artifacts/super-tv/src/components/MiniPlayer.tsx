@@ -1,4 +1,4 @@
-import { createLiveFragmentTransport, createLiveMediaRecovery, relayBufferConfig } from '@/lib/live-hls-transport';
+import { createLiveFragmentTransport, createLiveMediaRecovery, getRelayBufferConfig } from '@/lib/live-hls-transport';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { useLocation } from 'wouter';
 import { Maximize2, ChevronLeft, ChevronRight, Tv2 } from 'lucide-react';
@@ -68,10 +68,12 @@ export function MiniPlayer() {
         if (loadGenerationRef.current !== generation) return;
         if (Hls.isSupported()) {
           const transport = createLiveFragmentTransport(Hls);
+          const normalBuffer = enhanced ? {} : await getRelayBufferConfig();
+          if (loadGenerationRef.current !== generation) return;
           const hls = new Hls({
             fLoader: transport.fLoader,
             enableWorker: true,
-            ...(enhanced ? liveBufferConfig : relayBufferConfig),
+            ...(enhanced ? liveBufferConfig : normalBuffer),
             startFragPrefetch: true,
             startLevel: -1,
             abrEwmaDefaultEstimate: 500_000,

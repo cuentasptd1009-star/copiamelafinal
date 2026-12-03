@@ -459,16 +459,40 @@ function signManifestRelay(channelId: string, token: string, encoded: string): s
   return createHmac("sha256", manifestRelaySecret).update(JSON.stringify([channelId, token, encoded])).digest("base64url");
 }
 
+let relayBufferSeconds = 12;
+let relayBufferExpires = 0;
+let relayBufferRequest: Promise<number> | undefined;
+
+function getRelayBufferSeconds(): Promise<number> {
+  if (Date.now() < relayBufferExpires) return Promise.resolve(relayBufferSeconds);
+  if (relayBufferRequest) return relayBufferRequest;
+  const base = process.env.LIVE_CONTROL_BASE || "http://127.0.0.1:8790";
+  relayBufferRequest = fetch(new URL("/api/live/normal-buffer", base), { signal: AbortSignal.timeout(900) })
+    .then(async response => {
+      if (!response.ok) return relayBufferSeconds;
+      const { seconds } = await response.json() as { seconds: number };
+      if (Number.isSafeInteger(seconds) && seconds >= 0 && seconds <= 60) relayBufferSeconds = seconds;
+      return relayBufferSeconds;
+    })
+    .catch(() => relayBufferSeconds)
+    .finally(() => {
+      relayBufferExpires = Date.now() + 2000;
+      relayBufferRequest = undefined;
+    });
+  return relayBufferRequest;
+}
+
 function rewriteM3u8(
   text: string,
   baseUrl: URL,
   channelId: string,
   token: string,
+  bufferSeconds: number,
 ): string {
   const liveMedia = /^#EXTINF:/m.test(text) && !/^#EXT-X-ENDLIST\s*$/m.test(text);
   const lines = text.split(/\r?\n/).filter(line => !liveMedia || !line.startsWith("#EXT-X-START:"));
-  if (liveMedia) {
-    lines.splice(lines.findIndex(line => line.trim() === "#EXTM3U") + 1, 0, "#EXT-X-START:TIME-OFFSET=-10,PRECISE=YES");
+  if (liveMedia && bufferSeconds > 0) {
+    lines.splice(lines.findIndex(line => line.trim() === "#EXTM3U") + 1, 0, `#EXT-X-START:TIME-OFFSET=-${bufferSeconds},PRECISE=YES`);
   }
 
   const relayUrl = (value: string, manifest: boolean) => {
@@ -513,7 +537,7 @@ router.get("/channels/:id/hls-proxy", async (req: Request, res: Response) => {
       res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
       res.setHeader("Cache-Control", "no-cache");
       res.setHeader("Access-Control-Allow-Origin", "*");
-      res.send(rewriteM3u8(cachedManifest.text, new URL(cachedManifest.base), String(channel.id), auth.token!));
+      res.send(rewriteM3u8(cachedManifest.text, new URL(cachedManifest.base), String(channel.id), auth.token!, await getRelayBufferSeconds()));
       return;
     }
 
@@ -532,7 +556,7 @@ router.get("/channels/:id/hls-proxy", async (req: Request, res: Response) => {
         if (!manifestText.trimStart().startsWith("#EXTM3U")) continue;
         const manifestBaseUrl = new URL(streamUpstream.url || source);
         if (channel.id === 430) prefetchEspnSegments(manifestText, manifestBaseUrl);
-        const rewritten = rewriteM3u8(manifestText, manifestBaseUrl, String(channel.id), auth.token!);
+        const rewritten = rewriteM3u8(manifestText, manifestBaseUrl, String(channel.id), auth.token!, await getRelayBufferSeconds());
         cache.set(manifestCacheKey, { text: manifestText, base: manifestBaseUrl.href }, 3_000);
         res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
         res.setHeader("Cache-Control", "no-cache");
@@ -602,7 +626,7 @@ router.get("/channels/:id/hls-relay", async (req: Request, res: Response) => {
       const baseUrl = new URL(upstream.url || segUrl);
       res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
       res.setHeader("Cache-Control", "no-cache");
-      res.send(rewriteM3u8(text, baseUrl, String(parsed.data.id), auth.token!));
+      res.send(rewriteM3u8(text, baseUrl, String(parsed.data.id), auth.token!, await getRelayBufferSeconds()));
       return;
     }
 

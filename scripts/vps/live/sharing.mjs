@@ -90,7 +90,7 @@ export function createChannelLookup() {
   };
 }
 
-export function createOriginRelay({ getSecret, allowPrivate = false }) {
+export function createOriginRelay({ getSecret, allowPrivate = false, getNormalBuffer = () => 12 }) {
   const entries = new Map(); const pending = new Map(); let bytes = 0;
   const MAX_BODY = 16 * 1024 * 1024; const MAX_CACHE = 64 * 1024 * 1024;
   const privateAddress = address => /^(?:0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(address)
@@ -160,7 +160,8 @@ export function createOriginRelay({ getSecret, allowPrivate = false }) {
         const playlist = entry.data.toString();
         const liveMedia = /^#EXTINF:/m.test(playlist) && !/^#EXT-X-ENDLIST\s*$/m.test(playlist);
         const lines = playlist.split(/\r?\n/).filter(line => !liveMedia || !line.startsWith('#EXT-X-START:'));
-        if (liveMedia) lines.splice(lines.findIndex(line => line.trim() === '#EXTM3U') + 1, 0, '#EXT-X-START:TIME-OFFSET=-10,PRECISE=YES');
+        const seconds = getNormalBuffer();
+        if (liveMedia && seconds > 0) lines.splice(lines.findIndex(line => line.trim() === '#EXTM3U') + 1, 0, `#EXT-X-START:TIME-OFFSET=-${seconds},PRECISE=YES`);
         if (id === 430) {
           const segments = lines.map(line => line.trim()).filter(line => line && !line.startsWith('#'));
           for (const line of segments.slice(-3)) {

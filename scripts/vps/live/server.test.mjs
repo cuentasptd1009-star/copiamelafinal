@@ -277,3 +277,58 @@ test('two-channel warm mode persists the initial slots and permits replacing eit
   assert.equal(updated.status, 200);
   assert.deepEqual((await updated.json()).enabledChannelIds, [412, 433]);
 });
+
+test('normal relay persists a buffer shared by primary and backup playlists', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'supertv-normal-buffer-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stateFile = path.join(root, 'state.json');
+  const key = 'R'.repeat(43);
+  await writeFile(stateFile, JSON.stringify({ enabledChannelIds: [], emissionKeys: { 5: key } }));
+  let primaryWorks = true;
+  let origin;
+  const upstream = http.createServer((req, res) => {
+    const { url } = req;
+    if (url === '/api/auth/me') {
+      res.end(JSON.stringify({ type: 'admin', role: 'admin' }));
+    } else if (url === '/api/channels') {
+      res.end(JSON.stringify([{ id: 5, streamUrl: origin + '/primary.m3u8' }]));
+    } else if (url === '/primary.m3u8' && !primaryWorks) {
+      res.writeHead(200, { 'Content-Type': 'text/html' }).end('<html>Unavailable</html>');
+    } else {
+      res.end('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n' + (url === '/backup.m3u8' ? 'backup.ts' : 'primary.ts') + '\n');
+    }
+  });
+  origin = await listen(upstream);
+  t.after(() => new Promise(resolve => { upstream.closeAllConnections(); upstream.close(resolve); }));
+  const makeLive = () => createLiveServer({
+    apiBase: origin, stateFile, directory: path.join(root, 'cache'), allowPrivateOrigins: true,
+    lookupChannel: async id => ({ id, streamUrl: origin + '/primary.m3u8', backupStreamUrl: origin + '/backup.m3u8' }),
+  });
+  const live = makeLive();
+  const base = await listen(live.server);
+  t.after(() => live.close());
+  const setting = base + '/api/live/admin/normal-buffer';
+  const getValue = async base => (await (await fetch(base + '/api/live/normal-buffer')).json()).seconds;
+  const getPlaylist = async () => (await fetch(base + '/api/live/channels/5/master.m3u8?key=' + key)).text();
+  const update = (seconds, token = 'test-administrator') => fetch(setting, {
+    method: 'PUT', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ seconds }),
+  });
+  assert.equal(await getValue(base), 12);
+  assert.match(await getPlaylist(), /TIME-OFFSET=-12/);
+  assert.equal((await update(61)).status, 400);
+  assert.equal((await update(16)).status, 200);
+  assert.match(await getPlaylist(), /TIME-OFFSET=-16/);
+  primaryWorks = false;
+  // A new service instance clears the origin cache and reads the saved setting.
+  const backupOnly = makeLive();
+  const backupBase = await listen(backupOnly.server);
+  t.after(() => backupOnly.close());
+  const backupResponse = await fetch(backupBase + '/api/live/channels/5/master.m3u8?key=' + key);
+  assert.equal(backupResponse.status, 200);
+  assert.match(await backupResponse.text(), /TIME-OFFSET=-16/);
+  assert.equal(await getValue(backupBase), 16);
+  assert.equal((await update(0)).status, 200);
+  assert.doesNotMatch(await getPlaylist(), /EXT-X-START/);
+  assert.equal(JSON.parse(await readFile(stateFile, 'utf8')).normalBufferSeconds, 0);
+});

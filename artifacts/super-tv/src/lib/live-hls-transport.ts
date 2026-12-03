@@ -1,14 +1,25 @@
 import type Hls from 'hls.js';
 import type { FragmentLoaderContext, LoaderCallbacks, LoaderConfiguration, LoaderContext } from 'hls.js';
 
-// Match the start offset advertised by the ordinary live relays.
-export const relayBufferConfig = {
-  lowLatencyMode: false,
-  liveSyncDuration: 10,
-  backBufferLength: 6,
-  maxBufferLength: 12,
-  maxMaxBufferLength: 24,
-};
+import { apiBase } from './api';
+
+export async function getRelayBufferConfig(): Promise<Partial<Hls['config']>> {
+  let seconds = 12;
+  try {
+    const response = await fetch(`${apiBase}/api/live/normal-buffer`, { signal: AbortSignal.timeout(1500) });
+    if (response.ok) {
+      const value = (await response.json()).seconds;
+      if (Number.isSafeInteger(value) && value >= 0 && value <= 60) seconds = value;
+    }
+  } catch {}
+  return {
+    lowLatencyMode: false,
+    ...(seconds > 0 ? { liveSyncDuration: seconds } : { liveSyncDurationCount: 1 }),
+    backBufferLength: 6,
+    maxBufferLength: Math.max(12, seconds),
+    maxMaxBufferLength: Math.max(24, seconds + 10),
+  };
+}
 
 const TS_SIZE = 188;
 const PTS_WRAP = 2 ** 33;
