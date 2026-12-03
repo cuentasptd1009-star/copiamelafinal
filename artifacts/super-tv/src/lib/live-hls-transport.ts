@@ -1,11 +1,10 @@
 import type Hls from 'hls.js';
 import type { FragmentLoaderContext, LoaderCallbacks, LoaderConfiguration, LoaderContext } from 'hls.js';
 
-// Keep ordinary relay playback inside short origin playlist windows, while
-// prefetching enough complete fragments to survive a slow segment request.
+// Match the start offset advertised by the ordinary live relays.
 export const relayBufferConfig = {
   lowLatencyMode: false,
-  liveSyncDurationCount: 2,
+  liveSyncDuration: 10,
   backBufferLength: 6,
   maxBufferLength: 12,
   maxMaxBufferLength: 24,

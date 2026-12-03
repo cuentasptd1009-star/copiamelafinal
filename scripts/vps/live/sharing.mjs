@@ -127,7 +127,9 @@ export function createOriginRelay({ getSecret, allowPrivate = false }) {
       }
       const data = Buffer.concat(chunks); const text = data.subarray(0, 20).toString().trimStart();
       const manifest = text.startsWith('#EXTM3U');
-      if (!manifest && /\.m3u8(?:[?#]|$)/i.test(url.href)) throw new Error('Invalid origin playlist');
+      if (!manifest && (/\.m3u8(?:[?#]|$)/i.test(url.href) || /(?:text\/html|application\/xhtml\+xml)/i.test(response.headers.get('content-type') || ''))) {
+        throw new Error('Origin returned a non-HLS response');
+      }
       const type = response.headers.get('content-type') || 'application/octet-stream';
       const entry = { data, manifest, base: url.href, type: /^(?:video|audio)\//.test(type) ? type : 'application/octet-stream', expires: Date.now() + (manifest ? 2000 : 30000) };
       if (entries.has(value)) { bytes -= entries.get(value).data.length; entries.delete(value); }
@@ -155,7 +157,10 @@ export function createOriginRelay({ getSecret, allowPrivate = false }) {
       if (requireManifest && !entry.manifest) throw new Error("Source is not an HLS playlist");
       res.setHeader('Cache-Control', 'private, no-store');
       if (entry.manifest) {
-        const lines = entry.data.toString().split('\n');
+        const playlist = entry.data.toString();
+        const liveMedia = /^#EXTINF:/m.test(playlist) && !/^#EXT-X-ENDLIST\s*$/m.test(playlist);
+        const lines = playlist.split(/\r?\n/).filter(line => !liveMedia || !line.startsWith('#EXT-X-START:'));
+        if (liveMedia) lines.splice(lines.findIndex(line => line.trim() === '#EXTM3U') + 1, 0, '#EXT-X-START:TIME-OFFSET=-10,PRECISE=YES');
         if (id === 430) {
           const segments = lines.map(line => line.trim()).filter(line => line && !line.startsWith('#'));
           for (const line of segments.slice(-3)) {

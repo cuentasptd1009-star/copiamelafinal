@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import { channelsTable, settingsTable, sessionsTable } from "@workspace/db";
@@ -106,7 +107,20 @@ async function loadHttpSegment(url: string): Promise<SegmentEntry> {
     });
     if (!upstream.ok) throw new Error("Segment unavailable");
     const contentType = upstream.headers.get("content-type") || "video/MP2T";
-    const data = Buffer.from(await upstream.arrayBuffer());
+    const limit = 16 * 1024 * 1024;
+    if (/text\/html|application\/xhtml\+xml/i.test(contentType) ||
+        Number(upstream.headers.get("content-length")) > limit) {
+      await upstream.body?.cancel();
+      throw new Error("Invalid media segment");
+    }
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const chunk of upstream.body ?? []) {
+      size += chunk.length;
+      if (size > limit) throw new Error("Media segment too large");
+      chunks.push(chunk);
+    }
+    const data = Buffer.concat(chunks, size);
     segCacheSet(key, data, contentType);
     return { data, contentType, expiresAt: Date.now() + SEG_CACHE_TTL_MS };
   })().finally(() => segmentDownloads.delete(key));
@@ -439,32 +453,44 @@ router.post("/channels/reorder", requireAdminAuth, async (req: Request, res: Res
   res.json({ success: true });
 });
 
+const manifestRelaySecret = randomBytes(32);
+
+function signManifestRelay(channelId: string, token: string, encoded: string): string {
+  return createHmac("sha256", manifestRelaySecret).update(JSON.stringify([channelId, token, encoded])).digest("base64url");
+}
+
 function rewriteM3u8(
   text: string,
   baseUrl: URL,
   channelId: string,
   token: string,
 ): string {
-  return text
-    .split("\n")
-    .map((line) => {
-      const trimmed = line.trim();
-      if (trimmed === "" || trimmed.startsWith("#")) return line;
-      let absolute: string;
-      try {
-        absolute = new URL(trimmed, baseUrl).toString();
-      } catch {
-        return line;
-      }
-      const lower = absolute.toLowerCase().split("?")[0];
-      if (lower.endsWith(".m3u8") || lower.includes("manifest")) {
-        const encoded = Buffer.from(absolute).toString("base64url");
-        return `/api/channels/${channelId}/hls-relay?s=${encoded}&token=${encodeURIComponent(token)}`;
-      }
-      const encoded = Buffer.from(absolute).toString("base64url");
-      return `/api/channels/${channelId}/hls-relay?s=${encoded}&token=${encodeURIComponent(token)}`;
-    })
-    .join("\n");
+  const liveMedia = /^#EXTINF:/m.test(text) && !/^#EXT-X-ENDLIST\s*$/m.test(text);
+  const lines = text.split(/\r?\n/).filter(line => !liveMedia || !line.startsWith("#EXT-X-START:"));
+  if (liveMedia) {
+    lines.splice(lines.findIndex(line => line.trim() === "#EXTM3U") + 1, 0, "#EXT-X-START:TIME-OFFSET=-10,PRECISE=YES");
+  }
+
+  const relayUrl = (value: string, manifest: boolean) => {
+    let absolute: URL;
+    try { absolute = new URL(value, baseUrl); } catch { return value; }
+    if (absolute.protocol !== "http:" && absolute.protocol !== "https:") return value;
+    const encoded = Buffer.from(absolute.href).toString("base64url");
+    return `/api/channels/${channelId}/hls-relay?s=${encoded}&token=${encodeURIComponent(token)}${manifest ? "&m=" + signManifestRelay(channelId, token, encoded) : ""}`;
+  };
+  let nextIsManifest = false;
+  return lines.map(line => {
+    const trimmed = line.trim();
+    if (!trimmed) return line;
+    if (trimmed.startsWith("#")) {
+      if (trimmed.startsWith("#EXT-X-STREAM-INF:")) nextIsManifest = true;
+      const manifest = /^#EXT-X-(?:MEDIA|I-FRAME-STREAM-INF|RENDITION-REPORT):/.test(trimmed);
+      return line.replace(/URI="([^"]+)"/g, (_match, value: string) => `URI="${relayUrl(value, manifest)}"`);
+    }
+    const manifest = nextIsManifest;
+    nextIsManifest = false;
+    return relayUrl(trimmed, manifest);
+  }).join("\n");
 }
 
 router.get("/channels/:id/hls-proxy", async (req: Request, res: Response) => {
@@ -503,7 +529,7 @@ router.get("/channels/:id/hls-proxy", async (req: Request, res: Response) => {
           continue;
         }
         const manifestText = await streamUpstream.text();
-        if (channel.backupStreamUrl && !manifestText.trimStart().startsWith("#EXTM3U")) continue;
+        if (!manifestText.trimStart().startsWith("#EXTM3U")) continue;
         const manifestBaseUrl = new URL(streamUpstream.url || source);
         if (channel.id === 430) prefetchEspnSegments(manifestText, manifestBaseUrl);
         const rewritten = rewriteM3u8(manifestText, manifestBaseUrl, String(channel.id), auth.token!);
@@ -528,8 +554,8 @@ router.get("/channels/:id/hls-relay", async (req: Request, res: Response) => {
   const parsed = GetChannelParams.safeParse(req.params);
   if (!parsed.success) { res.status(400).send("Invalid id"); return; }
 
-  const s = req.query.s as string;
-  if (!s) { res.status(400).send("Missing segment"); return; }
+  const s = req.query.s;
+  if (typeof s !== "string" || !s) { res.status(400).send("Missing segment"); return; }
 
   let segUrl: string;
   try {
@@ -545,100 +571,54 @@ router.get("/channels/:id/hls-relay", async (req: Request, res: Response) => {
   }
 
   const urlClean = segUrl.toLowerCase().split("?")[0];
-  const looksLikeManifest = urlClean.endsWith(".m3u8") || urlClean.includes("manifest");
-
-  // HTTPS segment (not a manifest) — redirect directly; zero VPS bandwidth.
-  if (segUrl.startsWith("https://") && !looksLikeManifest) {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.redirect(302, segUrl);
-    return;
-  }
-
-  // HTTPS manifest — fetch and rewrite URLs (manifests are tiny, ~2–10 KB).
-  if (segUrl.startsWith("https://") && looksLikeManifest) {
-    try {
-      const upstream = await fetch(segUrl, {
-        headers: { "User-Agent": "Mozilla/5.0 (compatible; SuperTV/1.0)", Accept: "*/*" },
-        signal: AbortSignal.timeout(15000),
-      });
-      if (!upstream.ok) { res.status(502).send("Segment unavailable"); return; }
-      const contentType = upstream.headers.get("content-type") || "";
-      const isManifest = contentType.includes("mpegurl") || looksLikeManifest;
-      if (isManifest) {
-        const text = await upstream.text();
-        const baseUrl = new URL(upstream.url || segUrl);
-        const token = auth.token!;
-        const rewritten = rewriteM3u8(text, baseUrl, String(parsed.data.id), token);
-        res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
-        res.setHeader("Cache-Control", "no-cache");
-        res.setHeader("Access-Control-Allow-Origin", "*");
-        res.send(rewritten);
-      } else {
-        res.setHeader("Access-Control-Allow-Origin", "*");
-        res.redirect(302, segUrl);
-      }
-    } catch {
-      res.status(502).send("Failed to fetch manifest");
+  const marker = req.query.m;
+  if (marker !== undefined) {
+    const expected = signManifestRelay(String(parsed.data.id), auth.token!, s);
+    if (typeof marker !== "string" || !/^[a-zA-Z0-9_-]{43}$/.test(marker) ||
+        !timingSafeEqual(Buffer.from(marker), Buffer.from(expected))) {
+      res.status(400).send("Invalid playlist marker");
+      return;
     }
-    return;
   }
+  const looksLikeManifest = marker !== undefined || urlClean.endsWith(".m3u8") || urlClean.includes("manifest");
+  res.setHeader("Access-Control-Allow-Origin", "*");
 
-  // HTTP URL handling
   try {
     if (looksLikeManifest) {
-      // HTTP manifest: fetch + rewrite so segment URLs get upgraded/proxied correctly.
       const upstream = await fetch(segUrl, {
         headers: { "User-Agent": "Mozilla/5.0 (compatible; SuperTV/1.0)", Accept: "*/*" },
         signal: AbortSignal.timeout(15000),
       });
-      if (!upstream.ok) { res.status(502).send("Segment unavailable"); return; }
+      if (!upstream.ok) {
+        await upstream.body?.cancel();
+        res.status(502).send("Playlist unavailable");
+        return;
+      }
       const text = await upstream.text();
+      if (!text.trimStart().startsWith("#EXTM3U")) {
+        res.status(502).send("Source did not return an HLS playlist");
+        return;
+      }
       const baseUrl = new URL(upstream.url || segUrl);
-      const token = auth.token!;
-      const rewritten = rewriteM3u8(text, baseUrl, String(parsed.data.id), token);
       res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
       res.setHeader("Cache-Control", "no-cache");
-      res.setHeader("Access-Control-Allow-Origin", "*");
-      res.send(rewritten);
-    } else {
-      // HTTP segment: probe once per host whether HTTPS is available.
-      const hostKey = `https_ok:${new URL(segUrl).hostname}`;
-      let httpsOk = parsed.data.id === 430 ? false : cache.get<boolean>(hostKey);
-      if (httpsOk === undefined) {
-        const httpsUrl = segUrl.replace("http://", "https://");
-        try {
-          const probe = await fetch(httpsUrl, {
-            method: "HEAD",
-            signal: AbortSignal.timeout(3000),
-            redirect: "follow",
-          });
-          httpsOk = probe.ok;
-        } catch {
-          httpsOk = false;
-        }
-        cache.set(hostKey, httpsOk, 600_000);
-      }
-
-      if (httpsOk) {
-        // Host supports HTTPS — redirect browser to fetch directly (zero VPS bandwidth).
-        res.setHeader("Access-Control-Allow-Origin", "*");
-        res.redirect(302, segUrl.replace("http://", "https://"));
-      } else {
-        // HTTP-only origin — must proxy. Use segment cache so N simultaneous clients
-        // share a single origin fetch instead of triggering N independent downloads.
-        try {
-          const segment = await loadHttpSegment(segUrl);
-          res.setHeader("Content-Type", segment.contentType);
-          res.setHeader("Cache-Control", "no-cache");
-          res.setHeader("Access-Control-Allow-Origin", "*");
-          res.send(segment.data);
-        } catch {
-          res.status(502).send("Failed to fetch segment");
-        }
-      }
+      res.send(rewriteM3u8(text, baseUrl, String(parsed.data.id), auth.token!));
+      return;
     }
+
+    if (segUrl.startsWith("https://")) {
+      res.redirect(302, segUrl);
+      return;
+    }
+
+    // The final manifest can point to an HTTP-only host. Serve those segments
+    // over the existing HTTPS relay without guessing an HTTPS origin URL.
+    const segment = await loadHttpSegment(segUrl);
+    res.setHeader("Content-Type", segment.contentType);
+    res.setHeader("Cache-Control", "no-cache");
+    res.send(segment.data);
   } catch {
-    res.status(502).send("Failed to fetch segment");
+    res.status(502).send("Failed to fetch HLS resource");
   }
 });
 
