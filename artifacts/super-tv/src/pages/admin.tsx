@@ -1471,9 +1471,40 @@ function ChannelsManager() {
     finally { setLinkBusy(null); }
   };
   const [comparison, setComparison] = useState<Array<{ label: string; url?: string; error?: string }> | null>(null);
+  const [copyDelays, setCopyDelays] = useState<{ primary: string; backup: string } | null>(null);
+  const [savingCopyDelays, setSavingCopyDelays] = useState(false);
+  const copyDelayPath = `${apiBase}/api/live/admin/channels/554/compare/delay`;
+  const copyDelayValues = copyDelays && { primary: Number(copyDelays.primary), backup: Number(copyDelays.backup) };
+  const canSaveCopyDelays = copyDelays && copyDelayValues &&
+    Object.values(copyDelays).every(value => value.trim() !== '') &&
+    Object.values(copyDelayValues).every(value => Number.isInteger(value) && value >= 0 && value <= 30);
+  const saveCopyDelays = async () => {
+    if (!canSaveCopyDelays || savingCopyDelays) return;
+    setSavingCopyDelays(true);
+    try {
+      const response = await fetch(copyDelayPath, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${getToken('admin') || ''}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(copyDelayValues),
+      });
+      if (!response.ok) throw new Error((await response.json()).error || 'No se pudo guardar el atraso.');
+      toast({ title: 'Atraso guardado', description: 'Vuelve a abrir los enlaces para comparar.' });
+    } catch (error) {
+      toast({ title: 'No se pudo guardar el atraso', description: (error as Error).message, variant: 'destructive' });
+    } finally {
+      setSavingCopyDelays(false);
+    }
+  };
   const openComparison = async (id: number) => {
     setLinkBusy(id);
     try {
+      setCopyDelays(null);
+      const delays = fetch(copyDelayPath, { headers: { Authorization: `Bearer ${getToken('admin') || ''}` } })
+        .then(async response => {
+          if (!response.ok) return;
+          const data = await response.json();
+          setCopyDelays({ primary: String(data.primary), backup: String(data.backup) });
+        }).catch(() => {});
       const links = await Promise.all((['primary', 'backup'] as const).map(async role => {
         const label = role === 'primary' ? 'Principal' : 'Respaldo';
         try {
@@ -1490,6 +1521,7 @@ function ChannelsManager() {
           return { label, error: (error as Error).message };
         }
       }));
+      await delays;
       setComparison(links);
     } finally {
       setLinkBusy(null);
@@ -2313,6 +2345,24 @@ function ChannelsManager() {
         <DialogContent className="bg-card border-border max-w-2xl">
           <DialogHeader><DialogTitle>Principal y respaldo</DialogTitle></DialogHeader>
           <p className="text-sm text-muted-foreground">Abre los dos enlaces en reproductores HLS para comparar el atraso. Caducan en 20 minutos.</p>
+          {copyDelays && <form className="space-y-2" onSubmit={event => { event.preventDefault(); void saveCopyDelays(); }}>
+            <div className="grid grid-cols-2 gap-3">
+              {(['primary', 'backup'] as const).map(role => (
+                <label key={role} className="space-y-1 text-sm">
+                  <span>{role === 'primary' ? 'Atraso principal (s)' : 'Atraso respaldo (s)'}</span>
+                  <Input type="number" min={0} max={30} step={1} value={copyDelays[role]} disabled={savingCopyDelays}
+                    onChange={event => {
+                      const value = event.target.value;
+                      setCopyDelays(current => current && { ...current, [role]: value });
+                    }} />
+                </label>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">El ajuste se refleja en los enlaces de comparación y se aplica a la emisión cuando esa fuente entra al aire.</p>
+            <Button type="submit" size="sm" disabled={!canSaveCopyDelays || savingCopyDelays}>
+              {savingCopyDelays ? 'Guardando…' : 'Guardar atraso'}
+            </Button>
+          </form>}
           {comparison?.map(source => (
             <div key={source.label} className="space-y-2">
               <div className="text-sm font-medium">{source.label}</div>
