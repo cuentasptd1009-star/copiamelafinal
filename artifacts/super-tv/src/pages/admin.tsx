@@ -1470,6 +1470,31 @@ function ChannelsManager() {
     } catch (error) { toast({ title: 'No se pudo crear el enlace', description: (error as Error).message, variant: 'destructive' }); }
     finally { setLinkBusy(null); }
   };
+  const [comparison, setComparison] = useState<Array<{ label: string; url?: string; error?: string }> | null>(null);
+  const openComparison = async (id: number) => {
+    setLinkBusy(id);
+    try {
+      const links = await Promise.all((['primary', 'backup'] as const).map(async role => {
+        const label = role === 'primary' ? 'Principal' : 'Respaldo';
+        try {
+          const response = await fetch(`${apiBase}/api/live/admin/channels/${id}/compare/${role}`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${getToken('admin') || ''}` },
+          });
+          const data = await response.json();
+          if (!response.ok || typeof data.url !== 'string') {
+            throw new Error(data.error || 'No se pudo preparar el enlace.');
+          }
+          return { label, url: data.url };
+        } catch (error) {
+          return { label, error: (error as Error).message };
+        }
+      }));
+      setComparison(links);
+    } finally {
+      setLinkBusy(null);
+    }
+  };
   const editChannel = (ch: { id: number; name: string; streamUrl: string; backupStreamUrl?: string | null; category?: string | null; logo?: string | null }) => {
     setEditCh({ id: ch.id, name: ch.name, streamUrl: ch.streamUrl, backupStreamUrl: ch.backupStreamUrl || '', category: ch.category || '', logo: ch.logo || '' });
   };
@@ -1508,6 +1533,9 @@ function ChannelsManager() {
             );
           })}
         </div>}
+        {enabled && !sortMode && ch.id === 554 && <Button size="sm" variant="outline"
+          className="h-7 text-[11px]" disabled={linkBusy !== null}
+          onClick={() => void openComparison(ch.id)}>Ver prin y res</Button>}
         {!sortMode && <div className="flex gap-1 flex-wrap">
           <Button size="sm" variant="outline" className="h-7 text-[11px]" aria-label={`Copiar enlace externo de ${ch.name.trim()}`} disabled={!liveConfig.data || !supported || linkBusy !== null} onClick={() => handleExternalLink(ch, 'copy')}>Copiar enlace</Button>
           {liveConfig.data?.externalChannelIds?.includes(ch.id) && <>
@@ -2280,6 +2308,33 @@ function ChannelsManager() {
         </SortableContext>
       </DndContext>
       )}
+
+      <Dialog open={!!comparison} onOpenChange={open => { if (!open) setComparison(null); }}>
+        <DialogContent className="bg-card border-border max-w-2xl">
+          <DialogHeader><DialogTitle>Principal y respaldo</DialogTitle></DialogHeader>
+          <p className="text-sm text-muted-foreground">Abre los dos enlaces en reproductores HLS para comparar el atraso. Caducan en 20 minutos.</p>
+          {comparison?.map(source => (
+            <div key={source.label} className="space-y-2">
+              <div className="text-sm font-medium">{source.label}</div>
+              {source.url ? (
+                <div className="flex gap-2">
+                  <Input aria-label={`Enlace HLS de ${source.label.toLowerCase()}`} readOnly
+                    value={source.url} onFocus={event => event.target.select()} />
+                  <Button variant="outline" aria-label={`Copiar enlace de ${source.label.toLowerCase()}`}
+                    onClick={async () => {
+                      try {
+                        if (source.url) await navigator.clipboard.writeText(source.url);
+                        toast({ title: 'Enlace copiado' });
+                      } catch {
+                        toast({ title: 'Selecciona y copia el campo de texto' });
+                      }
+                    }}>Copiar</Button>
+                </div>
+              ) : <p className="text-sm text-muted-foreground">{source.error}</p>}
+            </div>
+          ))}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!externalLink} onOpenChange={open => { if (!open) setExternalLink(null); }}>
         <DialogContent className="bg-card border-border max-w-2xl">
