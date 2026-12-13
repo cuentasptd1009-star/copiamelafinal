@@ -102,7 +102,7 @@ function importedUrl(user: Pick<Account, "playlistKey" | "passwordHash">, index:
 }
 
 function importedLogo(user: Account, index: number, channel: IptvImportedChannel) {
-  if (user.provider?.directPlayback) return /^https?:\/\//i.test(channel.logo) ? channel.logo : "";
+  if (user.provider && !user.sharedM3u) return /^https?:\/\//i.test(channel.logo) ? channel.logo : "";
   return /^https?:\/\//i.test(channel.logo) ? importedUrl(user, index) + "&logo=1&v=" + createHash("sha256").update(channel.logo).digest("hex").slice(0, 12) : "";
 }
 
@@ -185,7 +185,7 @@ async function sendPlaylist(res: Response, user: Account) {
   for (const [index, channel] of await importedEntries(user)) {
     const name = m3uText(channel.name);
     lines.push(`#EXTINF:-1 tvg-id="${m3uText(channel.epg)}" tvg-name="${name}" tvg-logo="${importedLogo(user, index, channel)}" group-title="${m3uText(channel.category)}",${name}`);
-    lines.push(user.provider?.directPlayback ? channel.url : importedUrl(user, index));
+    lines.push(user.provider && !user.sharedM3u ? channel.url : importedUrl(user, index));
   }
   protectResponse(res);
   res.type("application/vnd.apple.mpegurl").send(lines.join("\n") + "\n");
@@ -231,7 +231,7 @@ async function createUser(req: Request, res: Response, mode: "catalog" | "merge"
     if (mode === "merge") {
       const result = await importChannels(req.body);
       importedChannels = result.channels;
-      provider = { ...result.provider, directPlayback: true };
+      provider = result.provider;
     }
     if (fromFile && !(await sharedStatus())) {
       res.status(409).json({ error: "Guarda primero la lista M3U compartida." });
@@ -393,7 +393,7 @@ router.get("/iptv/player_api.php", async (req, res) => {
   const streams = [
     ...channels.map(channel => ({ ...channel, epg: null, source: playbackUrl(channel.id, user.playlistKey) })),
     ...entries.map(([index, channel]) => ({ id: importedId + index, name: channel.name, logo: importedLogo(user, index, channel),
-      category: channel.category, epg: channel.epg || null, source: user.provider?.directPlayback ? channel.url : importedUrl(user, index) })),
+      category: channel.category, epg: channel.epg || null, source: user.provider && !user.sharedM3u ? channel.url : importedUrl(user, index) })),
   ];
   const categories = [...new Set(streams.map(channel => channel.category || "En vivo"))];
   if (!entries.length) categories.sort();
@@ -416,7 +416,7 @@ router.get("/iptv/live/:username/:password/:stream", async (req, res) => {
   if (!user) { res.sendStatus(401); return; }
   const match = /^(\d+)(?:\.m3u8|\.ts)?$/.exec(req.params.stream);
   const id = Number(match?.[1]);
-  if (user.provider?.directPlayback && match && id >= importedId) {
+  if (user.provider && !user.sharedM3u && match && id >= importedId) {
     const channel = user.importedChannels[id - importedId];
     if (!channel) { res.sendStatus(404); return; }
     res.redirect(302, channel.url);
@@ -467,7 +467,7 @@ router.get("/iptv/imported/:id", async (req, res) => {
   try {
     const resource = req.query.resource;
     const origin = logo ? channel.logo : typeof resource === "string" ? decryptResource(resource, mediaUser.passwordHash) : channel.url;
-    if (user.provider?.directPlayback) { res.redirect(302, origin); return; }
+    if (user.provider && !user.sharedM3u) { res.redirect(302, origin); return; }
     await deliverMedia(req, res, user, origin, url => importedUrl(mediaUser, index, url), logo);
   } catch { if (!res.headersSent && !res.destroyed) res.sendStatus(502); }
 });
@@ -488,7 +488,7 @@ router.get(["/iptv/movie/:username/:password/:stream", "/iptv/series/:username/:
   const { stream } = req.params;
   if (!provider || typeof kind !== "string" || typeof stream !== "string" ||
       !/^\d{1,15}(?:\.[a-z0-9]{1,8})?$/i.test(stream)) { res.sendStatus(404); return; }
-  if (provider.directPlayback) {
+  if (user.provider && !user.sharedM3u) {
     res.redirect(302, providerMedia(provider, kind, stream));
     return;
   }
