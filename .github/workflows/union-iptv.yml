@@ -16,18 +16,35 @@ jobs:
             set -eu
             cd /opt/copiamelafinal
             file=artifacts/api-server/src/routes/iptv.ts
-            python3 - <<'PYDIAG'
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            cp "$file" "$tmp/original"
+            python3 - <<'PYEDIT'
             from pathlib import Path
-            import re
-            s=Path('artifacts/api-server/src/routes/iptv.ts').read_text()
-            parts={
-              'playlist':('async function sendPlaylist','router.get("/iptv/admin/users"'),
-              'catalog':('router.get("/iptv/player_api.php"','router.get("/iptv/live/'),
-              'live':('router.get("/iptv/live/','router.get("/iptv/imported/'),
-              'imported':('router.get("/iptv/imported/','function vodResourceUrl'),
-              'vod':('router.get(["/iptv/movie/','router.get("/iptv/vod-resource"'),
-            }
-            for key,(start,end) in parts.items():
-                block=s.partition(start)[2].partition(end)[0]
-                print('IPTV',key,'found',bool(block),'proxy',block.count('importedUrl('),'relay',block.count('deliverMedia('),'direct',block.count('directPlayback'),'provider_field',block.count('user.provider'))
-            PYDIAG
+            f=Path('artifacts/api-server/src/routes/iptv.ts')
+            s=f.read_text()
+            def edit(start,end,old,new):
+             global s
+             a=s.index(start)
+             b=s.index(end,a)
+             block=s[a:b]
+             if block.count(old)!=1:raise SystemExit('IPTV incompatible '+start)
+             s=s[:a]+block.replace(old,new)+s[b:]
+            direct='user.provider && !user.sharedM3u'
+            edit('async function sendPlaylist','router.get("/iptv/admin/users"','importedUrl(user, index)',f'({direct} ? channel.url : importedUrl(user, index))')
+            edit('router.get("/iptv/player_api.php"','router.get("/iptv/live/','importedUrl(user, index)',f'({direct} ? channel.url : importedUrl(user, index))')
+            edit('router.get("/iptv/live/','router.get("/iptv/imported/','  if (match && id >= importedId', '''  if (user.provider && !user.sharedM3u && match && id >= importedId) {
+                const channel = user.importedChannels[id - importedId];
+                if (!channel) { res.sendStatus(404); return; }
+                res.redirect(302, channel.url);
+                return;
+              }
+              if (match && id >= importedId''')
+            edit('router.get("/iptv/imported/', 'function vodResourceUrl','sharedM3u: iptvUsersTable.sharedM3u','provider: iptvUsersTable.provider, sharedM3u: iptvUsersTable.sharedM3u')
+            edit('router.get("/iptv/imported/', 'function vodResourceUrl','    await deliverMedia(req, res, user, origin,','    if (user.provider && !user.sharedM3u) { res.redirect(302, origin); return; }\n    await deliverMedia(req, res, user, origin,')
+            edit('router.get(["/iptv/movie/', 'router.get("/iptv/vod-resource"', '  await deliverMedia(req, res, user, providerMedia(provider, kind, stream),','  if (user.provider && !user.sharedM3u) { res.redirect(302, providerMedia(provider, kind, stream)); return; }\n  await deliverMedia(req, res, user, providerMedia(provider, kind, stream),')
+            f.write_text(s)
+            PYEDIT
+            pnpm --filter @workspace/api-server run build || { cp "$tmp/original" "$file"; exit 1; }
+            pm2 reload copiamelafinal-api --update-env
+            echo IPTV actualizado
