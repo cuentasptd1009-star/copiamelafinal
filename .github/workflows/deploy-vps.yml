@@ -6,6 +6,7 @@ on:
     paths:
       - 'artifacts/api-server/**'
       - 'lib/**'
+      - '.github/workflows/deploy-vps.yml'
       - 'pnpm-workspace.yaml'
       - 'pnpm-lock.yaml'
 
@@ -21,10 +22,15 @@ jobs:
           username: ${{ secrets.VPS_SSH_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           script: |
+            set -eu
+            cd /opt/copiamelafinal
+            git fetch origin main
+            git merge --ff-only "${{ github.sha }}"
+            test "$(git rev-parse HEAD)" = "${{ github.sha }}"
             bash /opt/copiamelafinal/scripts/vps/actualizar-deploy.sh
 
       - name: Verificar que el servidor responde
         run: |
           sleep 5
-          curl -f http://${{ secrets.VPS_IP }}/api/healthz || exit 1
+          curl --fail --silent --show-error --retry 3 https://supertv2.com/api/healthz
           echo Servidor OK
