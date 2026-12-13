@@ -15,36 +15,22 @@ jobs:
           script: |
             set -eu
             cd /opt/copiamelafinal
-            file=artifacts/api-server/src/routes/iptv.ts
-            tmp=$(mktemp -d)
-            trap 'rm -rf "$tmp"' EXIT
-            cp "$file" "$tmp/original"
-            python3 - <<'PYEDIT'
-            from pathlib import Path
-            f=Path('artifacts/api-server/src/routes/iptv.ts')
-            s=f.read_text()
-            def edit(start,end,old,new):
-             global s
-             a=s.index(start)
-             b=s.index(end,a)
-             block=s[a:b]
-             if block.count(old)!=1:raise SystemExit('IPTV incompatible '+start)
-             s=s[:a]+block.replace(old,new)+s[b:]
-            direct='user.provider && !user.sharedM3u'
-            edit('async function sendPlaylist','router.get("/iptv/admin/users"','importedUrl(user, index)',f'({direct} ? channel.url : importedUrl(user, index))')
-            edit('router.get("/iptv/player_api.php"','router.get("/iptv/live/','importedUrl(user, index)',f'({direct} ? channel.url : importedUrl(user, index))')
-            edit('router.get("/iptv/live/','router.get("/iptv/imported/','  if (match && id >= importedId', '''  if (user.provider && !user.sharedM3u && match && id >= importedId) {
-                const channel = user.importedChannels[id - importedId];
-                if (!channel) { res.sendStatus(404); return; }
-                res.redirect(302, channel.url);
-                return;
-              }
-              if (match && id >= importedId''')
-            edit('router.get("/iptv/imported/', 'function vodResourceUrl','sharedM3u: iptvUsersTable.sharedM3u','provider: iptvUsersTable.provider, sharedM3u: iptvUsersTable.sharedM3u')
-            edit('router.get("/iptv/imported/', 'function vodResourceUrl','    await deliverMedia(req, res, user, origin,','    if (user.provider && !user.sharedM3u) { res.redirect(302, origin); return; }\n    await deliverMedia(req, res, user, origin,')
-            edit('router.get(["/iptv/movie/', 'router.get("/iptv/vod-resource"', '  await deliverMedia(req, res, user, providerMedia(provider, kind, stream),','  if (user.provider && !user.sharedM3u) { res.redirect(302, providerMedia(provider, kind, stream)); return; }\n  await deliverMedia(req, res, user, providerMedia(provider, kind, stream),')
-            f.write_text(s)
-            PYEDIT
-            pnpm --filter @workspace/api-server run build || { cp "$tmp/original" "$file"; exit 1; }
-            pm2 reload copiamelafinal-api --update-env
-            echo IPTV actualizado
+            cd lib/db
+            node --env-file=../../artifacts/api-server/.env --input-type=module <<'JS'
+            import pg from 'pg';
+            import {spawnSync} from 'node:child_process';
+            const client=new pg.Client({connectionString:process.env.DATABASE_URL});
+            try {
+             await client.connect();
+             const {rows:[{provider:p}]}=await client.query("select provider from iptv_users where username=$1",['unionstv']);
+             for(const action of ['get_vod_categories','get_series_categories','get_vod_streams','get_series']){
+              const url=new URL(p.server);
+              url.pathname=url.pathname.replace(/\/+$/,'')+'/player_api.php';
+              url.search=new URLSearchParams({username:p.username,password:p.password,action});
+              const r=spawnSync('curl',['-sL','--connect-timeout','6','--max-time','32','--max-filesize','40000000','-w','\n%{http_code}',url.href],{maxBuffer:41000000});
+              const b=r.stdout??Buffer.alloc(0), i=b.lastIndexOf(10);
+              let count=-1;try{const data=JSON.parse(b.subarray(0,i));if(Array.isArray(data))count=data.length;}catch{}
+              console.log('IPTV',action,'http',b.subarray(i+1).toString().match(/^\d{3}$/)?.[0]??0,'bytes',i,'entries',count,'curl',r.status);
+             }
+            } catch(e){console.log('IPTV consulta fallida',e.code??e.name);process.exitCode=1;}finally{await client.end();}
+            JS
