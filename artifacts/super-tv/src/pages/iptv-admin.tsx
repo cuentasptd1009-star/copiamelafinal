@@ -44,11 +44,19 @@ async function request(path: string, options: RequestInit = {}) {
   return response;
 }
 
+const accessTypes = {
+  catalog: { title: 'Canales de SuperTV', description: 'Elige los canales del panel.' },
+  file: { title: 'Archivo M3U', description: 'Usa la lista M3U compartida.' },
+  merge: { title: 'Unir IPTV', description: 'Tu archivo M3U + tu proveedor.' },
+} as const;
+type AccessType = keyof typeof accessTypes;
+
 export function IptvAdmin() {
   const { toast } = useToast();
   const client = useQueryClient();
-  const [fileMode, setFileMode] = useState(false);
-  const [mergeMode, setMergeMode] = useState(false);
+  const [screen, setScreen] = useState<'users' | 'choose' | AccessType>('users');
+  const fileMode = screen === 'file';
+  const mergeMode = screen === 'merge';
   const [providerServer, setProviderServer] = useState('');
   const [providerUsername, setProviderUsername] = useState('');
   const [providerPassword, setProviderPassword] = useState('');
@@ -199,16 +207,27 @@ export function IptvAdmin() {
     `${channel.name} ${channel.category ?? ''}`.toLowerCase().includes(search.trim().toLowerCase()));
 
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
-      <form onSubmit={submit} className="space-y-3 rounded-lg border border-border p-4">
+    <div className="grid gap-4">
+      {screen === 'choose' && <section className="space-y-3 rounded-lg border border-border p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-semibold">{fileMode ? 'Acceso mediante archivo M3U' : 'Crear usuario IPTV'}</h3>
-          <Button type="button" variant="outline" size="sm" disabled={create.isPending || savePlaylist.isPending} onClick={() => {
-            setMergeMode(false); setFileMode(!fileMode); setPlaylistFile(null); setAccessUrl(''); setXtream(null); setCopyValue('');
-          }}>{fileMode ? 'Volver a usuarios IPTV' : 'Crear acceso IPTV mediante archivo M3U'}</Button>
-          <Button type="button" variant="outline" size="sm" disabled={create.isPending || savePlaylist.isPending} onClick={() => {
-            setMergeMode(!mergeMode); setFileMode(false); setPlaylistFile(null); setAccessUrl(''); setXtream(null); setCopyValue('');
-          }}>{mergeMode ? 'Cancelar unión' : 'Unir IPTV'}</Button>
+          <h3 className="font-semibold">¿Qué quieres usar para este acceso?</h3>
+          <Button type="button" variant="ghost" onClick={() => setScreen('users')}>Volver</Button>
+        </div>
+        {(Object.keys(accessTypes) as AccessType[]).map(type => (
+          <button key={type} type="button" onClick={() => setScreen(type)}
+            className="block w-full rounded-lg border border-border p-3 text-left hover:bg-muted">
+            <span className="block font-medium">{accessTypes[type].title}</span>
+            <span className="block text-sm text-muted-foreground">{accessTypes[type].description}</span>
+          </button>
+        ))}
+      </section>}
+      {screen !== 'users' && screen !== 'choose' && <form onSubmit={submit} className="space-y-3 rounded-lg border border-border p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold">{accessTypes[screen].title}</h3>
+          <Button type="button" variant="ghost" disabled={create.isPending || savePlaylist.isPending} onClick={() => {
+            setScreen('choose'); setPlaylistFile(null); setAccessUrl(''); setXtream(null); setCopyValue('');
+            setProviderPassword(''); setPassword('');
+          }}>Volver</Button>
         </div>
         {mergeMode && <fieldset className="space-y-2" disabled={create.isPending}>
           <legend>Proveedor Xtream</legend>
@@ -293,12 +312,15 @@ export function IptvAdmin() {
             {xtream && <Button type="button" variant="outline" onClick={() => void copy(
               `Servidor: ${xtream.server}\nUsuario: ${xtream.username}\nContraseña: ${xtream.password}`, 'Datos Xtream copiados'
             )}>Copiar datos Xtream</Button>}
-            <Button type="button" variant="ghost" onClick={() => { setAccessUrl(''); setXtream(null); setCopyValue(''); }}>Cerrar</Button>
+            <Button type="button" variant="ghost" onClick={() => { setAccessUrl(''); setXtream(null); setCopyValue(''); setPlaylistFile(null); setScreen('users'); }}>Cerrar</Button>
           </div>
         )}
-      </form>
-      <section className="space-y-3 rounded-lg border border-border p-4">
-        <h3 className="font-semibold">Usuarios IPTV</h3>
+      </form>}
+      {screen === 'users' && <section className="space-y-3 rounded-lg border border-border p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold">Usuarios IPTV</h3>
+          <Button type="button" onClick={() => { setCopyValue(''); setScreen('choose'); }}>Crear acceso IPTV</Button>
+        </div>
         {users.isPending && <p className="text-sm">Cargando usuarios…</p>}
         {users.isError && <p className="text-sm text-destructive">No se pudieron cargar los usuarios IPTV.</p>}
         {users.data?.length === 0 && <p className="text-sm text-muted-foreground">Todavía no hay usuarios IPTV.</p>}
@@ -350,8 +372,8 @@ export function IptvAdmin() {
             )}
           </div>
         ))}
-        {copyValue && <Textarea aria-label="Texto para copiar" readOnly value={copyValue} onFocus={event => event.target.select()} />}
-      </section>
+      </section>}
+      {copyValue && <Textarea aria-label="Texto para copiar" readOnly value={copyValue} onFocus={event => event.target.select()} />}
       <AlertDialog open={deleteTarget !== null} onOpenChange={open => {
         if (!open && !deleteAccount.isPending) setDeleteTarget(null);
       }}>
