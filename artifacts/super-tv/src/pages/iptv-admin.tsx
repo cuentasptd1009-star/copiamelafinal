@@ -48,6 +48,10 @@ export function IptvAdmin() {
   const { toast } = useToast();
   const client = useQueryClient();
   const [fileMode, setFileMode] = useState(false);
+  const [mergeMode, setMergeMode] = useState(false);
+  const [providerServer, setProviderServer] = useState('');
+  const [providerUsername, setProviderUsername] = useState('');
+  const [providerPassword, setProviderPassword] = useState('');
   const [playlistFile, setPlaylistFile] = useState<File | null>(null);
   const [fileInputVersion, setFileInputVersion] = useState(0);
   const [username, setUsername] = useState('');
@@ -96,9 +100,13 @@ export function IptvAdmin() {
   const create = useMutation({
     mutationFn: async () => {
       const duration = { amount: Number(amount), unit };
-      const body = JSON.stringify(fileMode ? { duration }
+      if (mergeMode && (!playlistFile || playlistFile.size > 1536 * 1024)) {
+        throw new Error('Selecciona tu archivo M3U de hasta 1,5 MB.');
+      }
+      const body = JSON.stringify(mergeMode ? { duration, username, password, providerServer, providerUsername,
+        providerPassword, m3uText: await playlistFile!.text() } : fileMode ? { duration }
         : { username, password, channelIds: assigned.map(channel => channel.id), duration });
-      const response = await request(fileMode ? '/from-m3u' : '/users', { method: 'POST', body });
+      const response = await request(mergeMode ? '/merge' : fileMode ? '/from-m3u' : '/users', { method: 'POST', body });
       const account: Account & { accessUrl: string; password?: string; serverUrl?: string } = await response.json();
       return { url: account.accessUrl, username: account.username, password: account.password ?? password,
         server: account.serverUrl ?? xtreamBase };
@@ -106,6 +114,7 @@ export function IptvAdmin() {
     onSuccess: account => {
       setAccessUrl(account.url);
       setXtream({ username: account.username, password: account.password, server: account.server });
+      setProviderPassword('');
       setAmount('30');
       setUnit('days');
       setUsername('');
@@ -195,9 +204,20 @@ export function IptvAdmin() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">{fileMode ? 'Acceso mediante archivo M3U' : 'Crear usuario IPTV'}</h3>
           <Button type="button" variant="outline" size="sm" disabled={create.isPending || savePlaylist.isPending} onClick={() => {
-            setFileMode(!fileMode); setPlaylistFile(null); setAccessUrl(''); setXtream(null); setCopyValue('');
+            setMergeMode(false); setFileMode(!fileMode); setPlaylistFile(null); setAccessUrl(''); setXtream(null); setCopyValue('');
           }}>{fileMode ? 'Volver a usuarios IPTV' : 'Crear acceso IPTV mediante archivo M3U'}</Button>
+          <Button type="button" variant="outline" size="sm" disabled={create.isPending || savePlaylist.isPending} onClick={() => {
+            setMergeMode(!mergeMode); setFileMode(false); setPlaylistFile(null); setAccessUrl(''); setXtream(null); setCopyValue('');
+          }}>{mergeMode ? 'Cancelar unión' : 'Unir IPTV'}</Button>
         </div>
+        {mergeMode && <fieldset className="space-y-2" disabled={create.isPending}>
+          <legend>Proveedor Xtream</legend>
+          <label className="block text-sm">URL del servidor<Input required type="url" value={providerServer} onChange={event => setProviderServer(event.target.value)} /></label>
+          <label className="block text-sm">Usuario del proveedor<Input required value={providerUsername} onChange={event => setProviderUsername(event.target.value)} /></label>
+          <label className="block text-sm">Clave del proveedor<Input required type="password" value={providerPassword} onChange={event => setProviderPassword(event.target.value)} /></label>
+          <label className="block text-sm">Archivo M3U con tus canales<Input required type="file" accept=".m3u,.m3u8" onChange={event => setPlaylistFile(event.target.files?.[0] ?? null)} /></label>
+          <p className="text-xs text-muted-foreground">Tus canales aparecerán primero. El reproductor recibirá los enlaces originales, que pueden incluir la clave del proveedor.</p>
+        </fieldset>}
         {fileMode ? (
           <div className="space-y-2 rounded border border-border p-3">
             <h4 className="text-sm font-semibold">Lista M3U compartida</h4>
@@ -229,7 +249,7 @@ export function IptvAdmin() {
           <p className="text-sm">Duración del servicio</p>
           <DurationFields amount={amount} unit={unit} setAmount={setAmount} setUnit={setUnit} />
         </div>
-        {!fileMode && <fieldset disabled={create.isPending} className="space-y-2">
+        {!fileMode && !mergeMode && <fieldset disabled={create.isPending} className="space-y-2">
           <legend className="text-sm">Canales asignados ({assigned.length})</legend>
           <Button type="button" size="sm" variant={allAssigned ? 'default' : 'outline'} aria-pressed={allAssigned}
             disabled={!available.length} onClick={() => setSelected(allAssigned ? new Set() : null)}>
@@ -257,10 +277,10 @@ export function IptvAdmin() {
             ))}
           </div>
         </fieldset>}
-        <Button type="submit" disabled={create.isPending || savePlaylist.isPending || (fileMode ? !shared.data : !assigned.length)}>
-          {create.isPending ? 'Creando…' : fileMode ? 'Generar acceso IPTV' : 'Crear usuario IPTV'}
+        <Button type="submit" disabled={create.isPending || savePlaylist.isPending || (mergeMode ? !playlistFile : fileMode ? !shared.data : !assigned.length)}>
+          {create.isPending ? 'Creando…' : mergeMode ? 'Crear acceso unido' : fileMode ? 'Generar acceso IPTV' : 'Crear usuario IPTV'}
         </Button>
-        {fileMode && xtream && (
+        {(fileMode || mergeMode) && xtream && (
           <dl className="grid gap-1 break-all rounded border border-border p-2 text-sm">
             <div><dt className="inline font-medium">Servidor </dt><dd className="inline">{xtream.server}</dd></div>
             <div><dt className="inline font-medium">Usuario </dt><dd className="inline">{xtream.username}</dd></div>
@@ -269,7 +289,7 @@ export function IptvAdmin() {
         )}
         {accessUrl && (
           <div className="flex flex-wrap items-center gap-2 rounded border border-border p-2">
-            <Button type="button" variant="outline" onClick={() => void copy(accessUrl, 'URL de acceso copiada')}>Copiar URL de acceso</Button>
+            <Button type="button" variant="outline" onClick={() => void copy(accessUrl, 'URL de acceso copiada')}>{mergeMode ? 'Copiar M3U de canales' : 'Copiar URL de acceso'}</Button>
             {xtream && <Button type="button" variant="outline" onClick={() => void copy(
               `Servidor: ${xtream.server}\nUsuario: ${xtream.username}\nContraseña: ${xtream.password}`, 'Datos Xtream copiados'
             )}>Copiar datos Xtream</Button>}

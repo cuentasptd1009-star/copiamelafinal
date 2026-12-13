@@ -2,7 +2,7 @@ import { boolean, integer, jsonb, pgTable, serial, text, timestamp } from "drizz
 
 export type IptvImportedChannel = { name: string; category: string; logo: string; epg: string; url: string };
 
-export type IptvProvider = { server: string; username: string; password: string };
+export type IptvProvider = { directPlayback?: boolean; server: string; username: string; password: string };
 
 export const iptvUsersTable = pgTable("iptv_users", {
   id: serial("id").primaryKey(),
