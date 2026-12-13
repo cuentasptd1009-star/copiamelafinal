@@ -16,10 +16,18 @@ jobs:
             set -eu
             cd /opt/copiamelafinal
             file=artifacts/api-server/src/routes/iptv.ts
-            tmp=$(mktemp -d)
-            trap 'rm -rf "$tmp"' EXIT
-            echo LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUVEVENDQW5XZ0F3SUJBZ0lVVVpraDI5OEJSTCtKK3p4ZVVaSGljRFFlRmRRd0RRWUpLb1pJaHZjTkFRRUwKQlFBd0ZqRVVNQklHQTFVRUF3d0xhWEIwZGkxeVpYWnBaWGN3SGhjTk1qWXhNakV6TVRRek9UQTBXaGNOTWpZeApNakUwTVRRek9UQTBXakFXTVJRd0VnWURWUVFEREF0cGNIUjJMWEpsZG1sbGR6Q0NBYUl3RFFZSktvWklodmNOCkFRRUJCUUFEZ2dHUEFEQ0NBWW9DZ2dHQkFKTnFmeHVPTnp5S2FMSUFYaC9yKy9GUnBGeGlKQ3REbm5YN2cxaWMKNXNvSjRLVHpmbjU4Z251Um5DcFd6dmVJbDgzd0NjUmpCclgzVi84WXR6N21LOHZMRWYyNlhNYm5GMVJQbkZqeAorRkRONnR2Y0NYakFRTGdsdlUvajEydlloZFZzcU8yQ1hZcVNCMkUvMHdNZzIzNFU0SVdTc1ZCN0Izajk4amZOCjhmQStMVVVIcThreTdxSnI1cmhXL0hTK0laMkwvU3gyUXFpNzY1S0p4M25xeGRJK2xVKzk4dENkUlhlbjh0Y2IKRWJDQ1FEeEg3bThrbjNnZzMxelpaZTRVQ2lUZzROdmFYTldRQTZxc3U0ZGQyT3pZbTJreCtwMHRWdmtxKzVuMQpwRHMvWnpmb1A0eHIzVkhuZHlBNFFteGtGZGd3QW9WbGVLdXRPTHF1TUxzYVEvdnR3RWt0MUx6a3JleTB0V3liCks4VCtidEFKSE93QnlHOFVwRzU2ODN3UkplT2RPdHpyNzVSWVkyWFFudURZV2dZeHlTZERjNnRNQ3B4aXl2YmYKUDNYdmRBUzl5R2d3SVhkbktnSnFDdVg4TW5qcUFJek1oMFBBS1d4T3F6cHk2bnd0cEkyY3gvRjhLWlhEak56MQpWYm1QV3N0WHYwQmhQTVVpNW8zMGVEMXgwUUlEQVFBQm8xTXdVVEFkQmdOVkhRNEVGZ1FVTHg1aXV2Y0tTaGtRCjNrUVJOck9tVmxOYjQ0c3dId1lEVlIwakJCZ3dGb0FVTHg1aXV2Y0tTaGtRM2tRUk5yT21WbE5iNDRzd0R3WUQKVlIwVEFRSC9CQVV3QXdFQi96QU5CZ2txaGtpRzl3MEJBUXNGQUFPQ0FZRUFLZUxta01QN1FpeDVwZXcyeDE1Ugo5cUl2cWNKcWU4V3RzdzNiZ0RlZXJsVDBta056Q0hBanhtTnYxVU5FRGJkSXhUSkhXcTlTRGFoSkxsL0JkejNRClo4NWpRK2lZako2N3AxQjVPMHc2ejVEeC9GNlNGV2NYaEVzVHhBRzhiaUVIb2tGcmVrcWgxbGJ0QmZ4VXZKKzUKUllha1NuU0R3cElxZytiV29VWjR6VjJqbzNSeFU0MUVqSzUrcCtRZURMK3FjWHBRemlaR3lGMnpIR1FnMjlYTApRWHMrS2NXSngvVTJaMHdzOEdQazQ4UXdFYVNmMHVrZXI1dXpHaHB0VTRuRHo5TWZYcWpTY3ROcXNLSm5XV1BiCis1SmtFT0xaZUtJUzhpdFI2K000bnY1MTRtUndmQmUwSkRCcE5MZFlmU3lKdXJxRUV6SGl2cWIxTDF6Q0djdXEKcHVoVjNzVlo4TFJzczAxVGQzcTlzcEFFSGFyWC9QNUdDT2VRcVFyZGpOK2twbnBVZFl6U0R1YzdMRzhzUGlDdwprb0JlUlV2WlNTVVdxeTFUdWtEZEd2dnF3ck9OQjc0MUIrYk5pUisvWi9sY1BMRWlsODQ0U28wczdmcUM0cUxICkpzaElsbno2TmY1a1JPNGlIcGdFem5pcElQQldUVWVmdW1OMDJXUVIxdE9FCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K | base64 -d > "$tmp/cert"
-            openssl cms -encrypt -binary -aes256 -in "$file" -outform DER -out "$tmp/sealed" "$tmp/cert"
-            echo REVIEW_START
-            base64 -w 100 "$tmp/sealed"
-            echo REVIEW_END
+            python3 - <<'PYDIAG'
+            from pathlib import Path
+            import re
+            s=Path('artifacts/api-server/src/routes/iptv.ts').read_text()
+            parts={
+              'playlist':('async function sendPlaylist','router.get("/iptv/admin/users"'),
+              'catalog':('router.get("/iptv/player_api.php"','router.get("/iptv/live/'),
+              'live':('router.get("/iptv/live/','router.get("/iptv/imported/'),
+              'imported':('router.get("/iptv/imported/','function vodResourceUrl'),
+              'vod':('router.get(["/iptv/movie/','router.get("/iptv/vod-resource"'),
+            }
+            for key,(start,end) in parts.items():
+                block=s.partition(start)[2].partition(end)[0]
+                print('IPTV',key,'found',bool(block),'proxy',block.count('importedUrl('),'relay',block.count('deliverMedia('),'direct',block.count('directPlayback'),'provider_field',block.count('user.provider'))
+            PYDIAG
