@@ -1,0 +1,28 @@
+name: Actualizar ruta IPTV unida
+on:
+  push:
+    branches: [deploy/union-iptv]
+permissions: {}
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_IP }}
+          username: ${{ secrets.VPS_SSH_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -eu
+            cd /opt/copiamelafinal
+            file=artifacts/api-server/src/routes/iptv.ts
+            patch=$(mktemp)
+            trap 'rm -f "$patch"' EXIT
+            git diff 931a4171293863ff57d6eecd37217668cc7d8d66 ebf33adb03784d973ef851301ec2dd98418dfe31 -- "$file" > "$patch"
+            test -s "$patch"
+            if ! git apply --reverse --check "$patch" 2>/dev/null; then
+              git apply --check "$patch"
+              git apply "$patch"
+            fi
+            pnpm --filter @workspace/api-server run build
+            pm2 reload copiamelafinal-api --update-env
