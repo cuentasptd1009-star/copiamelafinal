@@ -1392,6 +1392,8 @@ function parseTextWithLogos(content: string, prefix: string): string {
 const ADMIN_CHANNELS_KEY = ['admin', 'channels'] as const;
 const ADMIN_LIVE_KEY = ['admin', 'live-config'] as const;
 interface LiveAdminConfig {
+  serverBufferSeconds?: number;
+  clientBufferSeconds?: number;
   normalBufferSeconds?: number;
   enabledChannelIds: number[];
   maxSelectedChannels: number;
@@ -1413,6 +1415,35 @@ async function liveAdminRequest(path: string, settings?: { enabled: boolean } | 
   return data;
 }
 
+
+function ProtectedBufferField({ label, path, seconds }: { label: string; path: string; seconds?: number }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const save = useMutation({
+    mutationFn: (value: number) => liveAdminRequest(path, { seconds: value }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ADMIN_LIVE_KEY });
+      setDraft(null);
+      toast({ title: label + ' guardado' });
+    },
+    onError: (error: Error) => toast({ title: 'No se pudo guardar el búfer', description: error.message, variant: 'destructive' }),
+  });
+  const value = draft ?? String(seconds ?? '');
+  const valid = seconds !== undefined && /^\d+$/.test(value) && Number(value) <= 20 && Number(value) !== seconds;
+  return <form className="space-y-1" onSubmit={event => {
+    event.preventDefault();
+    if (valid && !save.isPending) save.mutate(Number(value));
+  }}>
+    <label htmlFor={path} className="text-sm font-medium">{label}</label>
+    <div className="flex flex-wrap items-center gap-2">
+      <Input id={path} className="w-24" type="number" min={0} max={20} step={1} value={value}
+        disabled={seconds === undefined || save.isPending} onChange={event => setDraft(event.target.value)} />
+      <span className="text-sm text-muted-foreground">segundos</span>
+      <Button size="sm" type="submit" disabled={!valid || save.isPending}>{save.isPending ? 'Guardando…' : 'Guardar'}</Button>
+    </div>
+  </form>;
+}
 
 function ChannelsManager() {
   const qc = useQueryClient();
@@ -1987,11 +2018,17 @@ function ChannelsManager() {
       </div>
 
       <div className="rounded-lg border border-border bg-card px-4 py-3 space-y-1">
-        <p className="text-sm font-medium">{liveConfig.data?.originalOnly ? 'Protección contra pausas · 10 s' : 'Calidades y búfer de 10 segundos'} · {liveConfig.data?.enabledChannelIds.length || 0}/{liveConfig.data?.maxSelectedChannels || 5} canales</p>
+        <p className="text-sm font-medium">{liveConfig.data?.originalOnly ? 'Protección contra pausas' : 'Calidades y búfer'} · {liveConfig.data?.enabledChannelIds.length || 0}/{liveConfig.data?.maxSelectedChannels || 5} canales</p>
         <p className="text-xs text-muted-foreground">Activa el interruptor en los canales que quieras procesar. Los demás mantienen su retransmisión original. Se aplica al abrir el canal.</p>
         {liveConfig.data && <p className="text-xs text-muted-foreground">Procesamiento disponible: {liveConfig.data.maxConcurrentChannels} canal{liveConfig.data.maxConcurrentChannels !== 1 ? 'es' : ''} a la vez. Activos: {liveConfig.data.activeChannels.length}.</p>}
         {liveConfig.isError && <Button size="sm" variant="outline" onClick={() => liveConfig.refetch()}>Reintentar conexión al servicio</Button>}
       </div>
+
+      <section className="rounded-lg border border-border bg-card px-4 py-3 space-y-3">
+        <h3 className="font-semibold">Búfer de canales protegidos</h3>
+        <ProtectedBufferField label="Búfer del VPS" path="protected-buffer" seconds={liveConfig.data?.serverBufferSeconds} />
+        <ProtectedBufferField label="Búfer sugerido al reproductor" path="protected-start" seconds={liveConfig.data?.clientBufferSeconds} />
+      </section>
 
       <form className="rounded-lg border border-border bg-card px-4 py-3 space-y-2" onSubmit={event => {
         event.preventDefault();
