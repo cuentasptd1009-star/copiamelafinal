@@ -1527,6 +1527,28 @@ function ChannelsManager() {
     onError: (error: Error) => toast({ title: 'No se pudo guardar el búfer', description: error.message, variant: 'destructive' }),
   });
   const [bufferChannel, setBufferChannel] = useState<{ id: number; name: string } | null>(null);
+  const exportPlaylist = useMutation({
+    mutationFn: async () => {
+      const response = await fetch(`${apiBase}/api/channels/external-playlist.m3u`, {
+        headers: { Authorization: `Bearer ${getToken('admin') || ''}` }, cache: 'no-store',
+      });
+      if (!response.ok) {
+        const details = await response.json().catch(() => ({}));
+        throw new Error(details.error || 'No se pudo descargar el archivo M3U.');
+      }
+      const playlist = await response.text();
+      if (!playlist.startsWith('#EXTM3U')) throw new Error('El servidor no devolvió una lista M3U.');
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(new Blob([playlist], { type: 'application/vnd.apple.mpegurl' }));
+      link.href = url;
+      link.download = 'SuperTV-canales.m3u';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    },
+    onError: (error: Error) => toast({ title: error.message, variant: 'destructive' }),
+  });
   const [linkBusy, setLinkBusy] = useState<number | null>(null);
   const [externalLink, setExternalLink] = useState<{ name: string; url: string } | null>(null);
   const handleExternalLink = async (ch: { id: number; name: string }, action: 'copy' | 'renew' | 'revoke') => {
@@ -2059,6 +2081,9 @@ function ChannelsManager() {
               {catOrderMode ? 'Guardar orden' : 'Orden categorías'}
             </Button>
           )}
+          {!sortMode && !selectionMode && <Button size="sm" variant="outline" disabled={exportPlaylist.isPending} onClick={() => exportPlaylist.mutate()}>
+            <Download className="w-4 h-4 mr-2" />{exportPlaylist.isPending ? 'Descargando…' : 'Descargar archivo M3U'}
+          </Button>}
           {catOrderMode && (
             <Button size="sm" variant="ghost" onClick={() => setCatOrderMode(false)}>
               <X className="w-4 h-4 mr-1" />Cancelar

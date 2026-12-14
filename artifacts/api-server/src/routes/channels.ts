@@ -1,3 +1,5 @@
+import { readFile as readLiveState } from "node:fs/promises";
+import { externalPlaylist } from "../lib/external-playlist.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { db } from "@workspace/db";
@@ -360,6 +362,21 @@ router.get("/channels/categories", async (req: Request, res: Response) => {
   cache.set(cacheKey, result, TTL.LONG);
   res.setHeader("Cache-Control", "private, max-age=60, stale-while-revalidate=120");
   res.json(result);
+});
+
+router.get("/channels/external-playlist.m3u", requireAdminAuth, async (req, res) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  if (req.adminSession?.role !== "admin") { res.sendStatus(403); return; }
+  try {
+    const state = JSON.parse(await readLiveState(process.env.LIVE_CONFIG_FILE || "/opt/supertv-live/channels.json", "utf8"));
+    const channels = await db.select({ id: channelsTable.id, name: channelsTable.name, logo: channelsTable.logo, category: channelsTable.category })
+      .from(channelsTable).orderBy(asc(channelsTable.order), asc(channelsTable.id));
+    const playlist = externalPlaylist(channels, state.emissionKeys ?? {}, process.env.LIVE_PUBLIC_BASE || "https://167-233-103-143.sslip.io");
+    if (!playlist) { res.status(404).json({ error: "Todavía no hay enlaces externos configurados." }); return; }
+    res.attachment("SuperTV-canales.m3u").type("application/vnd.apple.mpegurl").send(playlist);
+  } catch {
+    res.status(503).json({ error: "No se pudo leer la lista de enlaces externos." });
+  }
 });
 
 router.get("/channels/category-order", requireAdminAuth, async (_req: Request, res: Response) => {
