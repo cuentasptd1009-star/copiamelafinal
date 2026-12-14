@@ -1,0 +1,42 @@
+name: Publicar exportación M3U del administrador
+on:
+  push:
+    branches: [deploy/exportar-canales]
+permissions: {}
+jobs:
+  instalar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_IP }}
+          username: ${{ secrets.VPS_SSH_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -eu
+            cd /opt/copiamelafinal
+            git fetch origin main
+            target=0b1574180d4c73b61b999cab8106cad72737d683
+            file=artifacts/api-server/src/routes/channels.ts
+            helper=artifacts/api-server/src/lib/external-playlist.ts
+            temp=$(mktemp -d)
+            trap 'rm -rf "$temp"' EXIT
+            git show "$target:$file" > "$temp/target"
+            git show "$target:$helper" > "$temp/helper"
+            if test -e "$helper"; then cmp "$temp/helper" "$helper"; fi
+            cp "$file" "$temp/original"
+            python3 - "$file" "$temp/target" <<'PY'
+            from pathlib import Path
+            import sys
+            f=Path(sys.argv[1]);s=f.read_text();new=Path(sys.argv[2]).read_text()
+            anchor='router.get("/channels/category-order"'
+            block=new[new.index('router.get("/channels/external-playlist.m3u"'):new.index(anchor)]
+            if block not in s:
+                assert 'external-playlist.m3u' not in s and s.count(anchor)==1
+                f.write_text('\n'.join(new.splitlines()[:2])+'\n'+s.replace(anchor,block+anchor,1))
+            PY
+            cp "$temp/helper" "$helper"
+            pnpm --filter @workspace/api-server run build || { cp "$temp/original" "$file"; exit 1; }
+            pm2 reload copiamelafinal-api --update-env
+            curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:4000/api/healthz >/dev/null
+            test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4000/api/channels/external-playlist.m3u)" = 401
