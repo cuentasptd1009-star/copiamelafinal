@@ -16,23 +16,13 @@ jobs:
             cd /opt/copiamelafinal
             python3 - <<'PY'
             import pathlib,re
-            for path in ['artifacts/super-tv/src/pages/admin.tsx','/opt/supertv-live/server.mjs']:
-                p=pathlib.Path(path)
-                if p.exists():
-                    s=p.read_text()
-                    print('DIAG',p.name,'fields',sorted({w for w in re.findall(r'\b[A-Za-z]{2,50}Seconds\b',s) if any(x in w.lower() for x in ['buffer','reserve','delay'])}))
-                    print('DIAG',p.name,'routes',sorted(set(re.findall(r"""['"](?:/api/live/admin/)?([a-z-]*(?:buffer|reserve|delay)[a-z-]*)['"]""",s))))
-                    for i,line in enumerate(s.splitlines()):
-                        if re.search(r"url.pathname === '/api/live/admin/[^']*(?:buffer|delay|reserve)",line):
-                            block='\n'.join(s.splitlines()[i:i+16])
-                            print('DIAG args',re.findall(r'(?:body|input|payload)\??\.([A-Za-z]+)',block),'limits',re.findall(r'[<>]=?\s*\d+',block))
-            s=pathlib.Path('/opt/supertv-live/server.mjs').read_text()
-            lines=s.splitlines()
-            for i,line in enumerate(lines):
-                if "url.pathname === '/api/live/admin/protected-buffer'" in line:
-                    for line in lines[i:i+36]:
-                        if re.search(r'const editingProtectedStart|JSON.parse|[Ss]econds|[Bb]uffer|[Rr]eserve|[Dd]elay',line) and not re.search(r'token|secret|password|authorization|https?:|key',line,re.I):
-                            print('DIAG',line.strip()[:240])
-                elif re.search(r'protectedBufferSeconds:|clientBufferSeconds:',line):
-                    print('DIAG fields',re.findall(r'(?:protectedBufferSeconds|clientBufferSeconds|serverBufferSeconds):\s*[.\w()]+',line))
+            s=pathlib.Path('/opt/supertv-live/server.mjs').read_text().splitlines()
+            for i,l in enumerate(s):
+                if 'if (individualBuffer &&' in l:
+                    for v in s[i:i+38]:
+                        if 'return' in v and 'individualBuffer' not in v and 'json' not in v.lower():continue
+                        if re.search('authorization|secret|password|https?:|token|linkStore',v,re.I):continue
+                        print('DIAG',v.strip()[:260])
+                        if 'return;' in v and '200' in v:break
+                if re.search(r'channelBuffers|bufferOverrides|channelBufferSettings',l) and ('Object.fromEntries' in l or ':' in l):print('DIAG',l.strip()[:230])
             PY
