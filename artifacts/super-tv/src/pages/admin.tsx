@@ -1391,7 +1391,9 @@ function parseTextWithLogos(content: string, prefix: string): string {
 
 const ADMIN_CHANNELS_KEY = ['admin', 'channels'] as const;
 const ADMIN_LIVE_KEY = ['admin', 'live-config'] as const;
+type ChannelBuffers = { normalSeconds: number | null; protectedSeconds: number | null; startSeconds: number | null };
 interface LiveAdminConfig {
+  channelBuffers?: Record<string, Partial<ChannelBuffers>>;
   serverBufferSeconds?: number;
   clientBufferSeconds?: number;
   normalBufferSeconds?: number;
@@ -1403,7 +1405,7 @@ interface LiveAdminConfig {
   activeChannels: { id: number; ready: boolean; sourceRole?: 'primary' | 'backup' | null }[];
   sourceFailures?: { id: number; primary?: number; backup?: number }[];
 }
-async function liveAdminRequest(path: string, settings?: { enabled: boolean } | { seconds: number }): Promise<LiveAdminConfig> {
+async function liveAdminRequest(path: string, settings?: { enabled: boolean } | { seconds: number } | ChannelBuffers): Promise<LiveAdminConfig> {
   const response = await fetch(`${apiBase}/api/live/admin/${path}`, {
     method: settings === undefined ? 'GET' : 'PUT',
     headers: { Authorization: `Bearer ${getToken('admin') || ''}`, ...(settings === undefined ? {} : { 'Content-Type': 'application/json' }) },
@@ -1445,6 +1447,51 @@ function ProtectedBufferField({ label, path, seconds }: { label: string; path: s
   </form>;
 }
 
+function ChannelBufferDialog({ channel, config, close }: {
+  channel: { id: number; name: string }; config: LiveAdminConfig; close: () => void;
+}) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const saved = config.channelBuffers?.[channel.id];
+  const fields = [
+    { key: 'normalSeconds', label: 'Retransmisión normal', max: 60, global: config.normalBufferSeconds },
+    { key: 'protectedSeconds', label: 'Búfer del VPS en modo protegido', max: 20, global: config.serverBufferSeconds },
+    { key: 'startSeconds', label: 'Búfer sugerido al reproductor en modo protegido', max: 20, global: config.clientBufferSeconds },
+  ] as const;
+  const [draft, setDraft] = useState(() => ({
+    normalSeconds: String(saved?.normalSeconds ?? ''), protectedSeconds: String(saved?.protectedSeconds ?? ''),
+    startSeconds: String(saved?.startSeconds ?? ''),
+  }));
+  const save = useMutation({
+    mutationFn: () => {
+      const seconds = (key: keyof ChannelBuffers) => draft[key] === '' ? null : Number(draft[key]);
+      return liveAdminRequest(`channels/${channel.id}/buffer`, {
+        normalSeconds: seconds('normalSeconds'), protectedSeconds: seconds('protectedSeconds'), startSeconds: seconds('startSeconds'),
+      });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ADMIN_LIVE_KEY });
+      toast({ title: 'Búfer guardado para ' + channel.name }); close();
+    },
+    onError: (error: Error) => toast({ title: 'No se pudo guardar', description: error.message, variant: 'destructive' }),
+  });
+  const valid = fields.every(({ key, max }) => draft[key] === '' || (/^\d+$/.test(draft[key]) && Number(draft[key]) <= max));
+  return <Dialog open onOpenChange={open => { if (!open && !save.isPending) close(); }}>
+    <DialogContent>
+      <DialogHeader><DialogTitle>Búfer de {channel.name}</DialogTitle></DialogHeader>
+      <form className="space-y-4" onSubmit={event => { event.preventDefault(); if (valid && !save.isPending) save.mutate(); }}>
+        <p className="text-sm text-muted-foreground">Deja un campo vacío para usar el ajuste global.</p>
+        {fields.map(({ key, label, max, global }) => <label key={key} className="block space-y-1 text-sm">
+          <span>{label} (0–{max} s)</span>
+          <Input type="number" min={0} max={max} step={1} placeholder={global == null ? 'Usar global' : `Global: ${global} s`}
+            value={draft[key]} disabled={save.isPending} onChange={event => setDraft({ ...draft, [key]: event.target.value })} />
+        </label>)}
+        <Button type="submit" disabled={!valid || save.isPending}>{save.isPending ? 'Guardando…' : 'Guardar para este canal'}</Button>
+      </form>
+    </DialogContent>
+  </Dialog>;
+}
+
 function ChannelsManager() {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -1479,6 +1526,7 @@ function ChannelsManager() {
     },
     onError: (error: Error) => toast({ title: 'No se pudo guardar el búfer', description: error.message, variant: 'destructive' }),
   });
+  const [bufferChannel, setBufferChannel] = useState<{ id: number; name: string } | null>(null);
   const [linkBusy, setLinkBusy] = useState<number | null>(null);
   const [externalLink, setExternalLink] = useState<{ name: string; url: string } | null>(null);
   const handleExternalLink = async (ch: { id: number; name: string }, action: 'copy' | 'renew' | 'revoke') => {
@@ -1577,7 +1625,7 @@ function ChannelsManager() {
           onCheckedChange={value => liveMutation.mutate({ id: ch.id, enabled: value })}
         />
         <span className="text-[11px] text-muted-foreground">
-          {liveMutation.isPending && liveMutation.variables.id === ch.id ? 'Guardando…' : !liveConfig.data ? 'Sin conexión' : !enabled ? 'Original' : active?.ready ? (liveConfig.data.originalOnly ? 'Original protegida · 10 s' : 'Calidad Auto · 10 s') : active ? 'Preparando…' : capacityBusy ? 'En espera de capacidad' : 'Activado · 10 s'}
+          {liveMutation.isPending && liveMutation.variables.id === ch.id ? 'Guardando…' : !liveConfig.data ? 'Sin conexión' : !enabled ? 'Original' : active?.ready ? (liveConfig.data.originalOnly ? 'Original protegida' : 'Calidad Auto') : active ? 'Preparando…' : capacityBusy ? 'En espera de capacidad' : 'Activado'}
         </span></div>
         {enabled && !sortMode && <div className="flex flex-wrap gap-1">
           {(['primary', 'backup'] as const).map(role => {
@@ -1600,6 +1648,8 @@ function ChannelsManager() {
           className="h-7 text-[11px]" disabled={linkBusy !== null}
           onClick={() => void openComparison(ch.id)}>Ver prin y res</Button>}
         {!sortMode && <div className="flex gap-1 flex-wrap">
+          <Button size="sm" variant="outline" className="h-7 text-[11px]" disabled={!supported || !liveConfig.data?.channelBuffers}
+            onClick={() => setBufferChannel({ id: ch.id, name: ch.name.trim() })}>Búfer del canal</Button>
           <Button size="sm" variant="outline" className="h-7 text-[11px]" aria-label={`Copiar enlace externo de ${ch.name.trim()}`} disabled={!liveConfig.data || !supported || linkBusy !== null} onClick={() => handleExternalLink(ch, 'copy')}>Copiar enlace</Button>
           {liveConfig.data?.externalChannelIds?.includes(ch.id) && <>
             <Button size="sm" variant="ghost" className="h-7 text-[11px]" title="El enlace anterior dejará de funcionar" aria-label={`Renovar enlace de ${ch.name.trim()}`} disabled={linkBusy !== null} onClick={() => handleExternalLink(ch, 'renew')}>Renovar</Button>
@@ -2045,6 +2095,7 @@ function ChannelsManager() {
         <p className="text-xs text-muted-foreground">Para todos los canales HLS en retransmisión normal. Predeterminado: 12 segundos. Usa 0 para desactivar la reserva adicional.</p>
       </form>
 
+      {bufferChannel && liveConfig.data && <ChannelBufferDialog channel={bufferChannel} config={liveConfig.data} close={() => setBufferChannel(null)} />}
       {bulkCategoryOpen && selectionMode && (
         <div className="flex flex-wrap gap-2 items-center p-3 rounded-lg border border-primary/30 bg-primary/5">
           <Tag className="w-4 h-4 text-primary shrink-0" />
