@@ -26,4 +26,13 @@ jobs:
                         if re.search(r"url.pathname === '/api/live/admin/[^']*(?:buffer|delay|reserve)",line):
                             block='\n'.join(s.splitlines()[i:i+16])
                             print('DIAG args',re.findall(r'(?:body|input|payload)\??\.([A-Za-z]+)',block),'limits',re.findall(r'[<>]=?\s*\d+',block))
+            s=pathlib.Path('/opt/supertv-live/server.mjs').read_text()
+            lines=s.splitlines()
+            for i,line in enumerate(lines):
+                if "url.pathname === '/api/live/admin/protected-buffer'" in line:
+                    for line in lines[i:i+36]:
+                        if re.search(r'JSON.parse|[Ss]econds|[Bb]uffer|[Rr]eserve|[Dd]elay',line) and not re.search(r'token|secret|password|authorization|https?:|key',line,re.I):
+                            print('DIAG',line.strip()[:240])
+                elif re.search(r'protectedBufferSeconds:|clientBufferSeconds:',line):
+                    print('DIAG fields',re.findall(r'(?:protectedBufferSeconds|clientBufferSeconds|serverBufferSeconds):\s*[.\w()]+',line))
             PY
