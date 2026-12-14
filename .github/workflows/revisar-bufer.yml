@@ -31,7 +31,7 @@ jobs:
             for i,line in enumerate(lines):
                 if "url.pathname === '/api/live/admin/protected-buffer'" in line:
                     for line in lines[i:i+36]:
-                        if re.search(r'JSON.parse|[Ss]econds|[Bb]uffer|[Rr]eserve|[Dd]elay',line) and not re.search(r'token|secret|password|authorization|https?:|key',line,re.I):
+                        if re.search(r'const editingProtectedStart|JSON.parse|[Ss]econds|[Bb]uffer|[Rr]eserve|[Dd]elay',line) and not re.search(r'token|secret|password|authorization|https?:|key',line,re.I):
                             print('DIAG',line.strip()[:240])
                 elif re.search(r'protectedBufferSeconds:|clientBufferSeconds:',line):
                     print('DIAG fields',re.findall(r'(?:protectedBufferSeconds|clientBufferSeconds|serverBufferSeconds):\s*[.\w()]+',line))
