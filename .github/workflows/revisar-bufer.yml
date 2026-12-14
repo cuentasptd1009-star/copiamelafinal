@@ -1,0 +1,29 @@
+name: Consultar controles de búfer
+on:
+  push:
+    branches: [diagnostico/bufer]
+permissions: {}
+jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_IP }}
+          username: ${{ secrets.VPS_SSH_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            cd /opt/copiamelafinal
+            python3 - <<'PY'
+            import pathlib,re
+            for path in ['artifacts/super-tv/src/pages/admin.tsx','/opt/supertv-live/server.mjs']:
+                p=pathlib.Path(path)
+                if p.exists():
+                    s=p.read_text()
+                    print('DIAG',p.name,'fields',sorted({w for w in re.findall(r'\b[A-Za-z]{2,50}Seconds\b',s) if any(x in w.lower() for x in ['buffer','reserve','delay'])}))
+                    print('DIAG',p.name,'routes',sorted(set(re.findall(r"""['"](?:/api/live/admin/)?([a-z-]*(?:buffer|reserve|delay)[a-z-]*)['"]""",s))))
+                    for i,line in enumerate(s.splitlines()):
+                        if re.search(r"url.pathname === '/api/live/admin/[^']*(?:buffer|delay|reserve)",line):
+                            block='\n'.join(s.splitlines()[i:i+16])
+                            print('DIAG args',re.findall(r'(?:body|input|payload)\??\.([A-Za-z]+)',block),'limits',re.findall(r'[<>]=?\s*\d+',block))
+            PY
