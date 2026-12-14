@@ -1,0 +1,30 @@
+name: Aplicar corrección IPTV
+on:
+  push:
+    branches: [deploy/iptv-directo]
+permissions: {}
+jobs:
+  instalar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_IP }}
+          username: ${{ secrets.VPS_SSH_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -eu
+            cd /opt/copiamelafinal
+            file=artifacts/api-server/src/routes/iptv.ts
+            temp=$(mktemp -d)
+            trap 'rm -rf "$temp"' EXIT
+            git diff 32198f3^ 32198f3 -- "$file" > "$temp/change"
+            test -s "$temp/change"
+            git apply --check "$temp/change"
+            cp "$file" "$temp/original"
+            git apply "$temp/change"
+            if ! pnpm --filter @workspace/api-server run build || ! pm2 reload copiamelafinal-api || ! curl -fsS --retry 6 --retry-connrefused http://127.0.0.1:4000/api/healthz; then
+              cp "$temp/original" "$file"
+              pnpm --filter @workspace/api-server run build && pm2 reload copiamelafinal-api
+              exit 1
+            fi
