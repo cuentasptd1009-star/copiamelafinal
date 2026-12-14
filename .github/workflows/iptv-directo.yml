@@ -20,11 +20,6 @@ jobs:
             trap 'rm -rf "$temp"' EXIT
             git show "32198f3^:$file" > "$temp/base"
             git show "32198f3:$file" > "$temp/new"
-            git merge-file -p "$file" "$temp/base" "$temp/new" > "$temp/merged"
-            cp "$file" "$temp/original"
-            cp "$temp/merged" "$file"
-            if ! pnpm --filter @workspace/api-server run build || ! pm2 reload copiamelafinal-api || ! curl -fsS --retry 6 --retry-connrefused http://127.0.0.1:4000/api/healthz; then
-              cp "$temp/original" "$file"
-              pnpm --filter @workspace/api-server run build && pm2 reload copiamelafinal-api
-              exit 1
-            fi
+            git merge-file -p "$file" "$temp/base" "$temp/new" > "$temp/merged" || true
+            sed -n '/^<<<<<<< /,/^=======/p' "$temp/merged" | head -80
+            grep -nE 'importedLogo|importedUrl|direct_source|deliverMedia|source: channel.url' "$file"
