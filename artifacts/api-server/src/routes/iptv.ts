@@ -101,11 +101,6 @@ function importedUrl(user: Pick<Account, "playlistKey" | "passwordHash">, index:
   return url.href;
 }
 
-function importedLogo(user: Account, index: number, channel: IptvImportedChannel) {
-  if (user.provider && !user.sharedM3u) return /^https?:\/\//i.test(channel.logo) ? channel.logo : "";
-  return /^https?:\/\//i.test(channel.logo) ? importedUrl(user, index) + "&logo=1&v=" + createHash("sha256").update(channel.logo).digest("hex").slice(0, 12) : "";
-}
-
 const sharedMeta = {
   filename: iptvSharedPlaylistTable.filename, updatedAt: iptvSharedPlaylistTable.updatedAt,
   count: sql<number>`(SELECT count(*)::int FROM jsonb_object_keys(${iptvSharedPlaylistTable.channels}))`,
@@ -182,10 +177,10 @@ async function sendPlaylist(res: Response, user: Account) {
     lines.push(`#EXTINF:-1 tvg-id="${channel.id}" tvg-name="${name}" tvg-logo="${m3uText(channel.logo)}" group-title="${m3uText(channel.category)}",${name}`);
     lines.push(playbackUrl(channel.id, user.playlistKey));
   }
-  for (const [index, channel] of await importedEntries(user)) {
+  for (const [, channel] of await importedEntries(user)) {
     const name = m3uText(channel.name);
-    lines.push(`#EXTINF:-1 tvg-id="${m3uText(channel.epg)}" tvg-name="${name}" tvg-logo="${importedLogo(user, index, channel)}" group-title="${m3uText(channel.category)}",${name}`);
-    lines.push(user.provider && !user.sharedM3u ? channel.url : importedUrl(user, index));
+    lines.push(`#EXTINF:-1 tvg-id="${m3uText(channel.epg)}" tvg-name="${name}" tvg-logo="${m3uText(channel.logo)}" group-title="${m3uText(channel.category)}",${name}`);
+    lines.push(channel.url);
   }
   protectResponse(res);
   res.type("application/vnd.apple.mpegurl").send(lines.join("\n") + "\n");
@@ -392,8 +387,8 @@ router.get("/iptv/player_api.php", async (req, res) => {
   const entries = await importedEntries(user);
   const streams = [
     ...channels.map(channel => ({ ...channel, epg: null, source: playbackUrl(channel.id, user.playlistKey) })),
-    ...entries.map(([index, channel]) => ({ id: importedId + index, name: channel.name, logo: importedLogo(user, index, channel),
-      category: channel.category, epg: channel.epg || null, source: user.provider && !user.sharedM3u ? channel.url : importedUrl(user, index) })),
+    ...entries.map(([index, channel]) => ({ id: importedId + index, name: channel.name, logo: channel.logo,
+      category: channel.category, epg: channel.epg || null, source: channel.url })),
   ];
   const categories = [...new Set(streams.map(channel => channel.category || "En vivo"))];
   if (!entries.length) categories.sort();
@@ -416,15 +411,14 @@ router.get("/iptv/live/:username/:password/:stream", async (req, res) => {
   if (!user) { res.sendStatus(401); return; }
   const match = /^(\d+)(?:\.m3u8|\.ts)?$/.exec(req.params.stream);
   const id = Number(match?.[1]);
-  if (user.provider && !user.sharedM3u && match && id >= importedId) {
-    const channel = user.importedChannels[id - importedId];
+  if (match && id >= importedId) {
+    const channel = (await importedEntries(user)).find(([index]) => index === id - importedId)?.[1];
+    if (!channel && user.sharedM3u && user.importedChannels[id - importedId]) {
+      res.redirect(302, importedUrl(user, id - importedId));
+      return;
+    }
     if (!channel) { res.sendStatus(404); return; }
     res.redirect(302, channel.url);
-    return;
-  }
-  if (match && id >= importedId && ((await importedEntries(user)).some(([index]) => index === id - importedId) ||
-      (user.sharedM3u && user.importedChannels[id - importedId]))) {
-    res.redirect(302, importedUrl(user, id - importedId));
     return;
   }
   if (!match || !user.channelIds.includes(id)) { res.sendStatus(404); return; }
@@ -467,8 +461,7 @@ router.get("/iptv/imported/:id", async (req, res) => {
   try {
     const resource = req.query.resource;
     const origin = logo ? channel.logo : typeof resource === "string" ? decryptResource(resource, mediaUser.passwordHash) : channel.url;
-    if (user.provider && !user.sharedM3u) { res.redirect(302, origin); return; }
-    await deliverMedia(req, res, user, origin, url => importedUrl(mediaUser, index, url), logo);
+    res.redirect(302, origin);
   } catch { if (!res.headersSent && !res.destroyed) res.sendStatus(502); }
 });
 
