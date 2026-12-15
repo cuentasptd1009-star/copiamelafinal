@@ -18,19 +18,14 @@ jobs:
             file=artifacts/api-server/src/routes/iptv.ts
             temp=$(mktemp -d)
             trap 'rm -rf "$temp"' EXIT
-            git show "32198f3^:$file" > "$temp/base"
-            git show "32198f3:$file" > "$temp/new"
             python3 - "$file" "$temp/merged" <<'PYTHON'
             from pathlib import Path
             import sys
             s=Path(sys.argv[1]).read_text()
-            logo='user.sharedM3u ? sharedLogo(channel) : importedLogo(user, index, channel)'
-            source='user.sharedM3u ? channel.url : (user.provider && !user.sharedM3u ? channel.url : importedUrl(user, index))'
-            assert s.count(logo)==2 and s.count(source)==2
-            s=s.replace(logo,'channel.logo').replace('tvg-logo="${channel.logo}"','tvg-logo="${m3uText(channel.logo)}"').replace(source,'channel.url')
-            old='await deliverMedia(req, res, user, origin, url => importedUrl(mediaUser, index, url), logo);'
+            old='max_connections: "5"'
+            new='max_connections: user.sharedM3u ? "0" : "5"'
             assert s.count(old)==1
-            Path(sys.argv[2]).write_text(s.replace(old,'res.redirect(302, origin);'))
+            Path(sys.argv[2]).write_text(s.replace(old,new))
             PYTHON
             cp "$file" "$temp/original"
             cp "$temp/merged" "$file"

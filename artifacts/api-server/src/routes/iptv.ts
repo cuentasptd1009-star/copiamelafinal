@@ -360,7 +360,7 @@ router.get("/iptv/player_api.php", async (req, res) => {
   const url = new URL(publicBase);
   if (!action) {
     res.json({
-      user_info: { username: user.username, auth: 1, status: "Active", max_connections: "5",
+      user_info: { username: user.username, auth: 1, status: "Active", max_connections: user.sharedM3u ? "0" : "5",
         exp_date: user.expiresAt ? String(Math.floor(user.expiresAt.getTime() / 1000)) : null,
         allowed_output_formats: ["m3u8"] },
       server_info: { url: url.hostname, server_protocol: url.protocol.slice(0, -1),
