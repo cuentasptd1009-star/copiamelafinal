@@ -24,6 +24,7 @@ jobs:
             s=Path(sys.argv[1]).read_text()
             old='max_connections: "5"'
             new='max_connections: user.sharedM3u ? "0" : "5"'
+            print([line.strip() for line in s.splitlines() if "max_connections:" in line],flush=True)
             assert s.count(old)==1
             Path(sys.argv[2]).write_text(s.replace(old,new))
             PYTHON
