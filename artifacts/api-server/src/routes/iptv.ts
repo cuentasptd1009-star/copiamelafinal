@@ -5,6 +5,7 @@ import { asc, eq, inArray, sql } from "drizzle-orm";
 import { channelsTable, db, iptvUsersTable, iptvSharedPlaylistTable, type IptvImportedChannel, type IptvSharedEntry, type IptvProvider } from "@workspace/db";
 import { requireAdminAuth } from "../lib/auth.js";
 
+import { providerAvailable } from "../lib/iptv-import.js";
 import { decryptResource, encryptResource, importChannels, parsePlaylist, providerCatalog, providerFromChannel, providerMedia, relayImported } from "../lib/iptv-import.js";
 
 const router = Router();
@@ -124,7 +125,14 @@ async function importedEntries(user: Account): Promise<[number, IptvImportedChan
     if (shared) return Object.entries(shared.channels).sort(([, a], [, b]) => a.position - b.position)
       .map(([index, channel]) => [Number(index), channel]);
   }
-  return [...user.importedChannels.entries()];
+  const entries = [...user.importedChannels.entries()];
+  const provider = user.provider;
+  if (user.sharedM3u || !provider || await providerAvailable(provider)) return entries;
+  return entries.filter(([, channel]) => {
+    if ("origin" in channel) return channel.origin === "m3u";
+    const source = providerFromChannel(channel);
+    return !source || source.server !== provider.server || source.username !== provider.username || source.password !== provider.password;
+  });
 }
 
 router.get("/iptv/admin/shared-m3u", requireAdminAuth, onlyAdmin, async (_req, res) => {
@@ -377,6 +385,10 @@ router.get("/iptv/player_api.php", async (req, res) => {
   if (typeof action === "string" && catalogActions.has(action)) {
     const provider = accountProvider(user);
     if (!provider) { res.json([]); return; }
+    if (user.provider && !user.sharedM3u && !(await providerAvailable(provider))) {
+      res.json(action.endsWith("_info") ? {} : []);
+      return;
+    }
     const param = catalogActions.get(action);
     const value = param && req.query[param];
     if ((value !== undefined && value !== "" && (typeof value !== "string" || !/^\d{1,15}$/.test(value))) ||

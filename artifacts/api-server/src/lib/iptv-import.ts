@@ -153,7 +153,27 @@ export async function importChannels(body: Record<string, unknown>) {
     }).toString();
     supplied = await downloadPlaylist(download);
   }
-  return { channels: [...own, ...supplied], provider: { server: provider.href, username: providerUsername, password: providerPassword } };
+  return { channels: [...own.map(channel => ({ ...channel, origin: "m3u" })), ...supplied.map(channel => ({ ...channel, origin: "provider" }))], provider: { server: provider.href, username: providerUsername, password: providerPassword } };
+}
+
+const providerChecks = new Map<string, { expires: number; result: Promise<boolean> }>();
+
+export function providerAvailable(provider: IptvProvider): Promise<boolean> {
+  const target = webUrl(provider.server);
+  target.pathname = target.pathname.replace(/\/+$/, "") + "/player_api.php";
+  target.search = new URLSearchParams({ username: provider.username, password: provider.password }).toString();
+  const key = createHash("sha256").update(target.href).digest("hex");
+  const now = Date.now();
+  const cached = providerChecks.get(key);
+  if (cached && cached.expires > now) return cached.result;
+  for (const [id, entry] of providerChecks) if (entry.expires <= now) providerChecks.delete(id);
+  const result = (async () => {
+    const { response } = await open(target, AbortSignal.timeout(4000));
+    const info = JSON.parse(await playlistText(response, Buffer.alloc(0), response.iterator(), 65536)).user_info;
+    return String(info?.auth) === "1" && (!info.status || String(info.status).toLowerCase() === "active");
+  })().catch(() => false);
+  providerChecks.set(key, { expires: now + 30000, result });
+  return result;
 }
 
 export function providerFromChannel(channel?: IptvImportedChannel): IptvProvider | null {
