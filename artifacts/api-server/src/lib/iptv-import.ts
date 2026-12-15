@@ -217,7 +217,9 @@ export function providerCatalog(provider: IptvProvider, action: string, params: 
     const { response } = await open(target, AbortSignal.timeout(28000));
     const limit = action === "get_vod_streams" ? 32 * 1024 * 1024 : 8 * 1024 * 1024;
     const payload: unknown = JSON.parse(await playlistText(response, Buffer.alloc(0), response.iterator(), limit));
-    if (!payload || typeof payload !== "object") throw new Error("Catálogo inválido.");
+    if (!payload || typeof payload !== "object" || (!action.endsWith("_info") && !Array.isArray(payload))) {
+      throw new Error("Catálogo inválido.");
+    }
     const data = JSON.stringify(publicMetadata(payload, provider));
     const size = Buffer.byteLength(data);
     const prior = catalogCache.get(key);

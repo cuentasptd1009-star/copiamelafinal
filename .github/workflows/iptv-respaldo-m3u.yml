@@ -1,0 +1,33 @@
+name: Mantener M3U disponible si falla el proveedor
+on:
+  push:
+    branches: [deploy/iptv-respaldo-m3u]
+permissions: {}
+jobs:
+  instalar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_IP }}
+          username: ${{ secrets.VPS_SSH_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -eu
+            cd /opt/copiamelafinal
+            file=artifacts/api-server/src/routes/iptv.ts
+            temp=$(mktemp -d)
+            trap 'rm -rf "$temp"' EXIT
+            helper=artifacts/api-server/src/lib/iptv-import.ts
+            git fetch origin deploy/iptv-respaldo-m3u
+            git diff --unified=1 FETCH_HEAD^ FETCH_HEAD -- "$file" "$helper" > "$temp/change"
+            git apply --check "$temp/change"
+            cp "$file" "$temp/original"
+            cp "$helper" "$temp/helper"
+            git apply "$temp/change"
+            if ! pnpm --filter @workspace/api-server run build || ! pm2 reload copiamelafinal-api || ! curl -fsS --retry 6 --retry-connrefused http://127.0.0.1:4000/api/healthz; then
+              cp "$temp/helper" "$helper"
+              cp "$temp/original" "$file"
+              pnpm --filter @workspace/api-server run build && pm2 reload copiamelafinal-api
+              exit 1
+            fi

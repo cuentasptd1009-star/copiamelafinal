@@ -205,7 +205,12 @@ async function createUser(req: Request, res: Response, mode: "catalog" | "merge"
   const username = fromFile
     ? "m3" + Array.from({ length: 6 }, () => fileCodeAlphabet[randomInt(fileCodeAlphabet.length)]).join("")
     : enteredUsername;
-  const password = fromFile ? username : req.body?.password;
+  const enteredPassword = req.body?.password;
+  const password = fromFile && (enteredPassword === undefined || enteredPassword === "") ? username : enteredPassword;
+  if (fromFile && (typeof password !== "string" || password.length < 8 || password.length > 128)) {
+    res.status(400).json({ error: "La contraseña debe tener entre 8 y 128 caracteres." });
+    return;
+  }
   const channelIds = mode === "catalog" ? req.body?.channelIds : [];
   const days = req.body?.duration === undefined ? 30 : daysFrom(req.body.duration);
   if (days === null || (!fromFile && !usernamePattern.test(username)) || typeof password !== "string" || password.length < 8 || password.length > 128 ||
@@ -379,7 +384,13 @@ router.get("/iptv/player_api.php", async (req, res) => {
     const params = new URLSearchParams();
     if (param && typeof value === "string" && value !== "0") params.set(param, value);
     try { res.type("application/json").send(await providerCatalog(provider, action, params)); }
-    catch { res.status(502).json({ error: "El catálogo del proveedor no está disponible." }); }
+    catch {
+      if (user.provider && !user.sharedM3u && !action.endsWith("_info")) {
+        res.json([]);
+      } else {
+        res.status(502).json({ error: "El catálogo del proveedor no está disponible." });
+      }
+    }
     return;
   }
   if (action !== "get_live_categories" && action !== "get_live_streams") { res.json([]); return; }
