@@ -2014,6 +2014,31 @@ function ChannelsManager() {
     navigator.clipboard.writeText(url).then(() => toast({ title: 'URL copiada' })).catch(() => {});
   };
 
+  const downloadPrimaryPlaylist = () => {
+    const clean = (value: string | null | undefined) => (value ?? '').replace(/[\r\n\0]/g, ' ').trim();
+    const attr = (value: string) => clean(value).replace(/"/g, "'");
+    const readyChannels = channelsList.filter(ch => clean(ch.streamUrl));
+    if (!readyChannels.length) {
+      toast({ title: 'No hay canales con URL principal para descargar', variant: 'destructive' });
+      return;
+    }
+    const lines = ['#EXTM3U'];
+    for (const ch of readyChannels) {
+      let info = '#EXTINF:-1';
+      if (ch.logo) info += ` tvg-logo="${attr(ch.logo)}"`;
+      if (ch.category) info += ` group-title="${attr(ch.category)}"`;
+      lines.push(`${info},${clean(ch.name)}`, clean(ch.streamUrl));
+    }
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(new Blob([`${lines.join('\n')}\n`], { type: 'application/vnd.apple.mpegurl' }));
+    link.href = url;
+    link.download = 'SuperTV-canales-originales.m3u';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
+
   if (isLoading) return <div className="text-muted-foreground">Cargando...</div>;
 
   const displayChannels = sortMode
@@ -2091,9 +2116,14 @@ function ChannelsManager() {
               {catOrderMode ? 'Guardar orden' : 'Orden categorías'}
             </Button>
           )}
-          {!sortMode && !selectionMode && <Button size="sm" variant="outline" disabled={exportPlaylist.isPending} onClick={() => exportPlaylist.mutate()}>
-            <Download className="w-4 h-4 mr-2" />{exportPlaylist.isPending ? 'Descargando…' : 'Descargar archivo M3U'}
-          </Button>}
+          {!sortMode && !selectionMode && <>
+            <Button size="sm" variant="outline" disabled={exportPlaylist.isPending} onClick={() => exportPlaylist.mutate()}>
+              <Download className="w-4 h-4 mr-2" />{exportPlaylist.isPending ? 'Descargando…' : 'Descargar archivo M3U'}
+            </Button>
+            <Button size="sm" variant="outline" disabled={channelsList.length === 0} onClick={downloadPrimaryPlaylist}>
+              <Download className="w-4 h-4 mr-2" />Descargar M3U original
+            </Button>
+          </>}
           {catOrderMode && (
             <Button size="sm" variant="ghost" onClick={() => setCatOrderMode(false)}>
               <X className="w-4 h-4 mr-1" />Cancelar
