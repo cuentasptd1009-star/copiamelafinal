@@ -1724,9 +1724,35 @@ function ChannelsManager() {
     );
   }, [channelsList, channelSearch]);
 
-  const toggleSortMode = () => {
-    if (!sortMode) setSortedIds(channelsList.map(c => c.id));
-    setSortMode(p => !p);
+  const toggleSortMode = async () => {
+    if (!sortMode) {
+      setSortedIds(channelsList.map(c => c.id));
+      setSortMode(true);
+      return;
+    }
+    if (saving) return;
+
+    setSaving(true);
+    try {
+      const token = getToken('admin');
+      const response = await fetch(`${BASE_URL}/api/channels/reorder`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: sortedIds }),
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => null);
+        throw new Error(result?.error || `No se pudo guardar el orden (HTTP ${response.status})`);
+      }
+      await qc.invalidateQueries({ queryKey: ADMIN_CHANNELS_KEY });
+      setSortMode(false);
+      toast({ title: 'Orden de canales guardado' });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Intenta nuevamente.';
+      toast({ variant: 'destructive', title: 'No se pudo guardar el orden', description: message });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const openCatOrderMode = () => {
@@ -1773,29 +1799,13 @@ function ChannelsManager() {
     qc.invalidateQueries({ queryKey: ADMIN_CHANNELS_KEY });
   };
 
-  const handleDragEnd = async (event: DragEndEvent) => {
+  const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
     if (saving || !over || active.id === over.id) return;
     const oldIndex = sortedIds.indexOf(active.id as number);
     const newIndex = sortedIds.indexOf(over.id as number);
     if (oldIndex < 0 || newIndex < 0) return;
-    const newOrder = arrayMove(sortedIds, oldIndex, newIndex);
-    setSortedIds(newOrder);
-    setSaving(true);
-    try {
-      const token = getToken('admin');
-      await fetch(`${BASE_URL}/api/channels/reorder`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: newOrder }),
-      });
-      if (!response.ok) throw new Error("No se pudo guardar el orden");
-      await qc.invalidateQueries({ queryKey: ADMIN_CHANNELS_KEY });
-    } catch {
-      toast({ variant: 'destructive', title: 'Error al guardar orden' });
-    } finally {
-      setSaving(false);
-    }
+    setSortedIds(current => arrayMove(current, oldIndex, newIndex));
   };
 
   const handleCreate = () => {
@@ -2070,9 +2080,9 @@ function ChannelsManager() {
             </>
           )}
           {channelsList.length > 1 && !selectionMode && (
-            <Button size="sm" variant={sortMode ? 'default' : 'outline'} onClick={toggleSortMode}>
-              <ArrowUpDown className="w-4 h-4 mr-2" />{sortMode ? 'Listo' : 'Reordenar'}
-              {saving && <Loader2 className="w-3 h-3 ml-2 animate-spin" />}
+            <Button size="sm" variant={sortMode ? 'default' : 'outline'} onClick={toggleSortMode} disabled={saving}>
+              {saving ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <ArrowUpDown className="w-4 h-4 mr-2" />}
+              {saving ? 'Guardando...' : sortMode ? 'Listo' : 'Reordenar'}
             </Button>
           )}
           {existingCategories.length > 0 && !sortMode && !selectionMode && (
